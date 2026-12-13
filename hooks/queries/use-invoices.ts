@@ -11,6 +11,7 @@ function asRecord(value: unknown) {
 function mapInvoiceLine(line: unknown): InvoiceLine {
   const raw = asRecord(line)
   return {
+    productId: raw.productId ? String(raw.productId) : undefined,
     product: String(raw.product ?? ''),
     quantity: Number(raw.quantity ?? 0),
     unitPrice: Number(raw.unitPrice ?? 0),
@@ -38,8 +39,8 @@ function mapInvoice(item: unknown): Invoice {
 export function useInvoices() {
   return useQuery({
     queryKey: ['invoices'],
-    queryFn: async () => {
-      const rows = await api.get<unknown[]>('/invoices')
+    queryFn: async ({ signal }) => {
+      const rows = await api.getAll<unknown>('/invoices', signal)
       return rows.map(mapInvoice)
     },
     staleTime: 60_000,

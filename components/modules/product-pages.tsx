@@ -1,5 +1,6 @@
 'use client'
 
+import { CatalogExcel } from './excel-actions'
 import Link from 'next/link'
 import { useParams, useRouter } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
@@ -56,12 +57,11 @@ export function ProductsPageClient() {
   return (
     <>
       <PageHeader
-        title="Urunler"
-        description="Satisa acik tum urun kartlari, fiyatlar ve stok durumlari."
+        title="Ürünler"
+        description="Ürün kartları, fiyatlar ve stok durumu."
       >
-        <Button render={<Link href="/urunler/yeni">Yeni Urun</Link>}>
-          <Plus data-icon="inline-start" />
-        </Button>
+        <CatalogExcel products={products} />
+        <Button render={<Link href="/urunler/yeni"><Plus />Yeni ürün</Link>} />
       </PageHeader>
 
       <MetricGrid

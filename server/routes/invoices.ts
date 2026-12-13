@@ -1,5 +1,7 @@
+import { istanbulDate } from '../../lib/data/follow-up'
+import { archiveTestRoutes } from './archive-test'
 import { Hono } from 'hono'
-import { and, eq, ilike, inArray, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, ilike, inArray, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../db/client'
 import { currentAccounts, invoiceLines, invoices, products, quotations } from '../db/schema'
@@ -39,6 +41,7 @@ const invoiceSchema = z.object({
 })
 
 export const invoicesRoutes = new Hono()
+invoicesRoutes.route('/', archiveTestRoutes)
 
 invoicesRoutes.get('/', async (c) => {
   const tenantId = c.get('tenantId')
@@ -57,6 +60,7 @@ invoicesRoutes.get('/', async (c) => {
       .select()
       .from(invoices)
       .where(filters.length ? and(...filters) : undefined)
+      .orderBy(desc(invoices.issueDate), desc(invoices.id))
       .limit(limit)
       .offset(offset),
     db
@@ -67,7 +71,7 @@ invoicesRoutes.get('/', async (c) => {
   const lines = items.length
     ? await db.select().from(invoiceLines).where(inArray(invoiceLines.invoiceId, items.map((item) => item.id)))
     : []
-  const now = new Date().toISOString().slice(0, 10)
+  const now = istanbulDate()
   const normalized = items.map((item) => ({
     ...item,
     status: item.status === 'sent' && item.dueDate < now ? 'overdue' : item.status,
@@ -248,20 +252,22 @@ invoicesRoutes.put('/:id/status', requireRole('admin', 'manager'), validate(invo
   if (!existingInvoice) {
     return fail(c, 404, 'Invoice not found')
   }
-  await db
-    .update(invoices)
-    .set({ status: body.status, updatedAt: new Date() })
-    .where(
-      and(
-        eq(invoices.id, id),
-        ...(tenantId ? [eq(invoices.tenantId, tenantId)] : []),
-      ),
-    )
+  if (existingInvoice.status === body.status) return ok(c, { id, status: body.status })
+  if (['paid','cancelled'].includes(existingInvoice.status)) return fail(c, 409, 'Fatura kapatılmış.')
+  const result = await db.transaction(async tx => {
+    const [locked] = await tx.select().from(invoices).where(and(
+      eq(invoices.id, id), eq(invoices.status, existingInvoice.status),
+      ...(tenantId ? [eq(invoices.tenantId, tenantId)] : []),
+    )).for('update')
+    if (!locked) return { error: 'Fatura değişti. Listeyi yenileyin.' }
+    const amount = body.status === 'paid' ? await createInvoicePaymentTransaction(id, c.get('user')?.id, tx) : 0
+    if (amount === null) return { error: 'Tahsilat için aktif TL banka hesabı gerekli.' }
+    await tx.update(invoices).set({ status: body.status, updatedAt: new Date() }).where(eq(invoices.id, locked.id))
+    return { amount }
+  })
+  if (result.error) return fail(c, 409, result.error)
   if (body.status === 'paid') {
-    const total = await createInvoicePaymentTransaction(
-      id,
-      (c.get('user') as { id?: string } | undefined)?.id,
-    )
+    const total = result.amount!
     const [invoice] = await db
       .select()
       .from(invoices)

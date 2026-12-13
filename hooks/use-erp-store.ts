@@ -26,8 +26,6 @@ import {
   type Task,
 } from '@/lib/data/crm'
 import {
-  financeAccounts as initialFinanceAccounts,
-  transactions as initialTransactions,
   type FinanceAccount,
   type Transaction,
 } from '@/lib/data/finance'
@@ -39,7 +37,6 @@ import {
   type Warehouse,
 } from '@/lib/data/inventory'
 import {
-  invoices as initialInvoices,
   invoiceStatusMeta,
   invoiceTotals,
   type Invoice,
@@ -48,7 +45,6 @@ import {
 import {
   getStockStatus,
   productCategories as initialProductCategories,
-  products as initialProducts,
   productStatusMeta,
   type Product,
   type ProductStatus,
@@ -126,6 +122,9 @@ export type SearchResult = {
   searchableText: string
 }
 
+const initialProducts: Product[] = []
+const initialInvoices: Invoice[] = []
+
 const initialState: StoreState = {
   hydrated: false,
   error: null,
@@ -141,8 +140,8 @@ const initialState: StoreState = {
   deals: initialDeals,
   companies: initialCompanies,
   contacts: initialContacts,
-  financeAccounts: initialFinanceAccounts,
-  transactions: initialTransactions,
+  financeAccounts: [],
+  transactions: [],
   warehouses: initialWarehouses,
 }
 
@@ -227,6 +226,7 @@ function mapProduct(item: unknown): Product {
 function mapInvoiceLine(line: unknown): InvoiceLine {
   const raw = asRecord(line)
   return {
+    productId: raw.productId ? String(raw.productId) : undefined,
     product: String(raw.product ?? ''),
     quantity: Number(raw.quantity ?? 0),
     unitPrice: Number(raw.unitPrice ?? 0),
@@ -452,9 +452,9 @@ async function refreshStore() {
       rawTransactions,
       rawWarehouses,
     ] = await Promise.all([
-      requestCollection('Urunler', api.get<unknown[]>('/products')),
+      requestCollection('Urunler', api.getAll<unknown>('/products')),
       requestCollection('Urun kategorileri', api.get<unknown[]>('/products/categories')),
-      requestCollection('Faturalar', api.get<unknown[]>('/invoices')),
+      requestCollection('Faturalar', api.getAll<unknown>('/invoices')),
       requestCollection('Teklifler', api.get<unknown[]>('/quotations')),
       requestCollection('Satin alma', api.get<unknown[]>('/purchase-orders')),
       requestCollection('Cari hesaplar', api.get<unknown[]>('/current-accounts')),
@@ -465,7 +465,7 @@ async function refreshStore() {
       requestCollection('Firmalar', api.get<unknown[]>('/crm/companies')),
       requestCollection('Kontaklar', api.get<unknown[]>('/crm/contacts')),
       requestCollection('Kasa banka hesaplari', api.get<unknown[]>('/finance/accounts')),
-      requestCollection('Finans hareketleri', api.get<unknown[]>('/finance/transactions')),
+      requestCollection('Finans hareketleri', api.getAll<unknown>('/finance/transactions')),
       requestCollection('Depolar', api.get<unknown[]>('/stock/warehouses')),
     ])
 
@@ -748,6 +748,7 @@ async function createProductCategoryAction(name: string) {
 }
 
 async function addStockMovementAction(payload: {
+  barcode?: string
   productId?: string
   product?: string
   warehouseId?: string
@@ -769,7 +770,8 @@ async function addStockMovementAction(payload: {
 
   const movement = await api.post<unknown>('/stock/movements', {
     productId: product.id,
-    warehouseId: payload.warehouseId ?? 'WH-01',
+    warehouseId: payload.warehouseId,
+    barcode: payload.barcode,
     type: payload.type,
     qty: payload.qty,
     note: payload.note,

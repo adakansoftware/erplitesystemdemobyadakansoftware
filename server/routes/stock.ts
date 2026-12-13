@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { and, eq, type SQL } from 'drizzle-orm'
+import { and, eq, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../db/client'
 import { productCategories, products, stockMovements, users, warehouses } from '../db/schema'
@@ -13,6 +13,7 @@ import { validate } from '../middleware/validate'
 
 const movementSchema = z.object({
   productId: z.string(),
+  barcode: z.string().trim().min(1).max(50).optional(),
   warehouseId: z.string().optional().nullable(),
   type: z.enum(['in', 'out', 'transfer', 'adjustment']),
   qty: z.coerce.number().refine((value) => value !== 0, 'Qty must not be zero'),
@@ -100,22 +101,37 @@ stockRoutes.post('/movements', requireRole('admin', 'manager'), validate(movemen
       }
     }
   }
-  if (body.type === 'out') {
-    const currentStock = await getProductStock(body.productId, tenantId)
-    if (currentStock < Math.abs(body.qty)) {
-      return fail(c, 422, 'Insufficient stock')
+  if (!tenantId) return fail(c, 403, 'İşletme gerekli.')
+  if ((body.type === 'in' || body.type === 'out') && body.qty < 0.001) return fail(c, 422, 'Miktar pozitif olmalı.')
+  const warehouseId = body.warehouseId ?? await resolveDefaultWarehouseId(tenantId)
+  const result = await db.transaction(async tx => {
+    const [locked] = await tx.select().from(products)
+      .where(and(eq(products.id, body.productId), eq(products.tenantId, tenantId))).for('update')
+    if (!locked) return { error: 'Ürün bulunamadı.' }
+    if (body.barcode) {
+      const matches = await tx.select({id: products.id}).from(products).where(and(
+        eq(products.tenantId, tenantId), eq(products.status,'active'), eq(products.barcode,body.barcode),
+      )).limit(2)
+      if (!warehouseId || matches.length !== 1 || matches[0].id !== locked.id) return { error:'Barkod veya depo doğrulanamadı.' }
     }
-  }
-
-  const [movement] = await db.insert(stockMovements).values({
-    tenantId,
-    productId: body.productId,
-    warehouseId: body.warehouseId ?? (await resolveDefaultWarehouseId(tenantId)),
-    type: body.type,
-    qty: String(body.qty),
-    note: body.note,
-    unitCost: body.unitCost != null ? String(body.unitCost) : undefined,
-  }).returning()
+    if (body.type === 'out') {
+      const [stock] = await tx.select({
+        qty: sql<string>`coalesce(sum(case when ${stockMovements.type} = 'out' then -${stockMovements.qty} else ${stockMovements.qty} end),0)`,
+      }).from(stockMovements).where(and(
+        eq(stockMovements.productId, locked.id), eq(stockMovements.tenantId, tenantId),
+        warehouseId ? eq(stockMovements.warehouseId, warehouseId) : undefined,
+      ))
+      if (Number(stock.qty) < body.qty) return { error:'Seçilen depoda yeterli stok yok.' }
+    }
+    const [movement] = await tx.insert(stockMovements).values({
+      tenantId, warehouseId, productId: locked.id, type: body.type, qty: String(body.qty),
+      createdBy: c.get('user')?.id, note: body.note,
+      unitCost: body.unitCost != null ? String(body.unitCost) : undefined,
+    }).returning()
+    return { movement }
+  })
+  if (result.error) return fail(c, 422, result.error)
+  const movement = result.movement
 
   const [product] = await db
     .select()
@@ -129,6 +145,7 @@ stockRoutes.post('/movements', requireRole('admin', 'manager'), validate(movemen
   const currentStock = await getProductStock(body.productId, tenantId)
   if (product && currentStock <= Number(product.reorderPoint)) {
     eventBus.emit('stock.low', {
+      tenantId,
       productId: product.id,
       qty: currentStock,
       threshold: Number(product.reorderPoint),

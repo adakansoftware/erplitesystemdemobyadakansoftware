@@ -24,7 +24,7 @@ export async function sendMail(to: string, subject: string, html: string) {
   }
 
   await transporter.sendMail({
-    from: process.env.SMTP_FROM ?? 'erp@company.com',
+    from: process.env.SMTP_FROM || 'erp@company.com',
     to,
     subject,
     html,

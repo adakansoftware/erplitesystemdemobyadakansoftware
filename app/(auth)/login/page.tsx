@@ -3,10 +3,8 @@
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
-import { PageHeader } from '@/components/shared/page-header'
-import { SectionCard } from '@/components/shared/module-primitives'
+import { Layers } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { useAuth } from '@/hooks/use-auth'
 
@@ -17,6 +15,8 @@ export default function LoginPage() {
   const [email, setEmail] = useState('admin@demo.com')
   const [password, setPassword] = useState('')
 
+  const [pending, setPending] = useState(false)
+
   useEffect(() => {
     if (isReady && currentUser) {
       router.replace('/')
@@ -24,99 +24,67 @@ export default function LoginPage() {
   }, [currentUser, isReady, router])
 
   async function handleLogin() {
-    const result = await login(tenantSlug, email, password)
-
-    if (!result.ok) {
-      toast.error(result.message)
-      return
+    if (pending) return
+    setPending(true)
+    try {
+      const result = await login(tenantSlug.trim(), email.trim(), password)
+      if (!result.ok) {
+        toast.error(result.message)
+        return
+      }
+      router.replace('/')
+    } catch {
+      toast.error('Bağlantı kurulamadı. Tekrar deneyin.')
+    } finally {
+      setPending(false)
     }
-
-    toast.success('Oturum acildi')
-    router.replace('/')
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-muted/30 p-4">
-      <div className="w-full max-w-5xl">
-        <div className="grid gap-4 lg:grid-cols-[1.2fr_0.8fr]">
-          <SectionCard
-            title="Adakan ERP Lite"
-            description="CRM, stok, satis ve finans operasyonlarini tek panelde yonetin."
-            contentClassName="space-y-4"
-          >
-            <PageHeader
-              title="Demo Girisi"
-              description="CRM, ERP ve finans modullerine API destekli demo oturumuyla giris yapin."
-            />
-            <div className="grid gap-3 md:grid-cols-3">
-              <div className="rounded-lg border p-4">
-                <p className="text-sm font-medium">Satis</p>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Leads, teklifler, cari ve gorev akislarini yonetin.
-                </p>
-              </div>
-              <div className="rounded-lg border p-4">
-                <p className="text-sm font-medium">ERP</p>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Urun, stok, satin alma, fatura ve kasa modulleri ayni stilde.
-                </p>
-              </div>
-              <div className="rounded-lg border p-4">
-                <p className="text-sm font-medium">Demo Session</p>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Giris, veriler ve belge akislarinin tamami canli API uzerinden calisir.
-                </p>
-              </div>
-            </div>
-          </SectionCard>
-
-          <SectionCard
-            title="Giris Yap"
-            description="Demo kullanici hesaplarindan biriyle devam edin."
-            contentClassName="space-y-4"
-          >
-            <FieldGroup>
-              <Field>
-                <FieldLabel htmlFor="login-tenant">Tenant</FieldLabel>
-                <Input
-                  id="login-tenant"
-                  value={tenantSlug}
-                  onChange={(event) => setTenantSlug(event.target.value)}
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="login-email">E-posta</FieldLabel>
-                <Input
-                  id="login-email"
-                  value={email}
-                  onChange={(event) => setEmail(event.target.value)}
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="login-password">Sifre</FieldLabel>
-                <Input
-                  id="login-password"
-                  type="password"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                />
-              </Field>
-            </FieldGroup>
-            <Button onClick={() => void handleLogin()}>Oturum Ac</Button>
-            <Field>
-              <FieldLabel>Demo Hesaplar</FieldLabel>
-              <FieldContent>
-                <div className="space-y-2 rounded-lg border p-3 text-sm">
-                  <p>demo / admin@demo.com / demo123</p>
-                  <p>demo / satis@demo.com / demo123</p>
-                </div>
-                <FieldDescription>
-                  Giris sonrasinda uygulama paneline dogrudan yonlendirilirsiniz.
-                </FieldDescription>
-              </FieldContent>
-            </Field>
-          </SectionCard>
+    <main className="grid min-h-dvh place-items-center p-4">
+      <div className="w-full max-w-sm">
+        <div className="mb-6 flex items-center justify-center gap-2 text-lg font-semibold tracking-tight">
+          <Layers className="size-9 rounded-lg bg-primary p-2 text-primary-foreground" />
+          Adakan ERP
         </div>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            void handleLogin()
+          }}
+          className="space-y-5 rounded-2xl border bg-card p-6 shadow-sm sm:p-8"
+        >
+          <h1 className="text-xl font-semibold tracking-tight">Oturum aç</h1>
+          <label className="block space-y-2 text-sm font-medium">
+            İşletme kodu
+            <Input required className="h-10" value={tenantSlug} onChange={(event) => setTenantSlug(event.target.value)} />
+          </label>
+          <label className="block space-y-2 text-sm font-medium">
+            E-posta
+            <Input required className="h-10" type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} />
+          </label>
+          <label className="block space-y-2 text-sm font-medium">
+            Şifre
+            <Input required className="h-10" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} />
+          </label>
+          <Button className="h-10 w-full" type="submit" disabled={pending}>
+            {pending ? 'Giriş yapılıyor…' : 'Giriş yap'}
+          </Button>
+          <details className="border-t pt-4 text-sm">
+            <summary className="cursor-pointer font-medium text-muted-foreground">Demo hesabı seç</summary>
+            <div className="mt-3 flex gap-2">
+              {['admin', 'satis'].map((account) => (
+                <Button key={account} type="button" variant="outline" disabled={pending} onClick={() => {
+                  setTenantSlug('demo')
+                  setEmail(account + '@demo.com')
+                  setPassword('demo123')
+                }}>
+                  {account === 'admin' ? 'Yönetici' : 'Satış'}
+                </Button>
+              ))}
+            </div>
+          </details>
+        </form>
       </div>
     </main>
   )

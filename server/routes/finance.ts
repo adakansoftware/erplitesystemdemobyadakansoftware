@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { and, eq, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../db/client'
 import { currentAccounts, financeAccounts, transactions } from '../db/schema'
@@ -104,6 +104,7 @@ financeRoutes.get('/transactions', async (c) => {
       .select()
       .from(transactions)
       .where(filters.length ? and(...filters) : undefined)
+      .orderBy(desc(transactions.date), desc(transactions.id))
       .limit(limit)
       .offset(offset),
     db.select().from(financeAccounts).where(tenantId ? eq(financeAccounts.tenantId, tenantId) : undefined),

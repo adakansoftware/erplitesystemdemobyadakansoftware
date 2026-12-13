@@ -1,0 +1,11 @@
+node_modules
+.next
+server/dist
+.git
+.env
+.env.*
+backups
+*.jsonl.gz*
+debug.log
+coverage
+tsconfig.tsbuildinfo

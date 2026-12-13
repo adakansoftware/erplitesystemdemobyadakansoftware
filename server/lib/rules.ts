@@ -1,3 +1,4 @@
+import { istanbulDate } from '../../lib/data/follow-up'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import {
@@ -170,13 +171,14 @@ export async function createStockInForPurchaseOrder(
 export async function createInvoicePaymentTransaction(
   invoiceId: string,
   userId?: string,
+  exec: DbExecutor = db,
 ) {
-  const [invoice] = await db.select().from(invoices).where(eq(invoices.id, invoiceId))
+  const [invoice] = await exec.select().from(invoices).where(eq(invoices.id, invoiceId))
   if (!invoice) {
     return 0
   }
 
-  const lines = await db
+  const lines = await exec
     .select()
     .from(invoiceLines)
     .where(eq(invoiceLines.invoiceId, invoiceId))
@@ -186,23 +188,25 @@ export async function createInvoicePaymentTransaction(
     return sum + base + base * (toNumber(line.taxRate) / 100)
   }, 0)
 
-  const [account] = await db
+  const [account] = await exec
     .select()
     .from(financeAccounts)
     .where(
       and(
         eq(financeAccounts.type, 'bank'),
+        eq(financeAccounts.currency, 'TRY'),
+        eq(financeAccounts.active, true),
         ...(invoice.tenantId ? [eq(financeAccounts.tenantId, invoice.tenantId)] : []),
       ),
     )
 
   if (!account) {
-    return total
+    return null
   }
 
   await insertWithGeneratedId(
     async () =>
-      (await db
+      (await exec
         .select({ id: transactions.id })
         .from(transactions)
         .where(invoice.tenantId ? eq(transactions.tenantId, invoice.tenantId) : undefined)).map(
@@ -210,10 +214,10 @@ export async function createInvoicePaymentTransaction(
       ),
     (ids) => nextTransactionId(ids, invoice.tenantId),
     (nextId) =>
-      db.insert(transactions).values({
+      exec.insert(transactions).values({
         id: nextId,
         tenantId: invoice.tenantId,
-        date: invoice.dueDate,
+        date: istanbulDate(),
         description: `${invoice.customer} - Fatura tahsilati`,
         category: 'Tahsilat',
         financeAccountId: account.id,

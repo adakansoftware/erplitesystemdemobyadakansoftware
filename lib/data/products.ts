@@ -278,11 +278,11 @@ export function getStockStatus(product: Product): {
   label: string
   variant: BadgeVariant
 } {
-  if (product.stock === 0) {
-    return { label: 'Stok Yok', variant: 'destructive' }
+  if (product.stock <= 0) {
+    return { label: 'Stok yok', variant: 'destructive' }
   }
   if (product.stock <= product.reorderPoint) {
-    return { label: 'Dusuk Stok', variant: 'warning' }
+    return { label: 'Düşük stok', variant: 'warning' }
   }
   return { label: 'Yeterli', variant: 'success' }
 }

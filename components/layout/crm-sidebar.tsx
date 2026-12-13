@@ -2,11 +2,11 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { Sparkles } from 'lucide-react'
+import { Layers } from 'lucide-react'
 import {
   Sidebar,
   SidebarContent,
-  SidebarFooter,
+  useSidebar,
   SidebarGroup,
   SidebarGroupContent,
   SidebarGroupLabel,
@@ -20,6 +20,7 @@ import { useAuth } from '@/hooks/use-auth'
 import { navGroups } from '@/lib/nav'
 
 export function CrmSidebar() {
+  const { setOpenMobile } = useSidebar()
   const pathname = usePathname()
   const { currentUser } = useAuth()
   const visibleGroups = navGroups.map((group) => ({
@@ -36,24 +37,17 @@ export function CrmSidebar() {
   return (
     <Sidebar>
       <SidebarHeader className="border-b border-sidebar-border">
-        <Link href="/" className="flex items-center gap-2.5 px-2 py-1.5">
-          <span className="flex size-9 items-center justify-center rounded-xl bg-sidebar-primary text-sidebar-primary-foreground shadow-sm">
-            <Sparkles className="size-5" />
+        <Link onClick={() => setOpenMobile(false)} href="/" className="flex items-center gap-2.5 h-12 px-2">
+          <span className="flex size-8 items-center justify-center rounded-xl bg-sidebar-primary text-sidebar-primary-foreground shadow-sm">
+            <Layers className="size-5" />
           </span>
-          <div className="flex flex-col leading-tight">
-            <span className="text-sm font-semibold tracking-tight">
-              Adakan ERP
-            </span>
-            <span className="text-xs text-muted-foreground">
-              Isletme Yonetimi
-            </span>
-          </div>
+          <span className="text-base font-semibold tracking-tight">Adakan ERP</span>
         </Link>
       </SidebarHeader>
-      <SidebarContent>
+      <SidebarContent className="gap-0">
         {visibleGroups.map((group) => (
-          <SidebarGroup key={group.label}>
-            <SidebarGroupLabel>{group.label}</SidebarGroupLabel>
+          <SidebarGroup className="px-3" key={group.label}>
+            {group.label !== 'Genel' && <SidebarGroupLabel>{group.label}</SidebarGroupLabel>}
             <SidebarGroupContent>
               <SidebarMenu>
                 {group.items.map((item) => {
@@ -65,11 +59,13 @@ export function CrmSidebar() {
                   return (
                     <SidebarMenuItem key={item.href}>
                       <SidebarMenuButton
+                        className="h-9 data-[active=true]:font-semibold"
                         isActive={isActive}
                         tooltip={item.title}
                         render={
                           <Link
                             href={item.href}
+                            onClick={() => setOpenMobile(false)}
                             aria-current={isActive ? 'page' : undefined}
                           >
                             <item.icon />
@@ -88,16 +84,6 @@ export function CrmSidebar() {
           </SidebarGroup>
         ))}
       </SidebarContent>
-      <SidebarFooter className="border-t border-sidebar-border">
-        <div className="rounded-xl bg-sidebar-accent p-3">
-          <p className="text-xs font-medium text-sidebar-accent-foreground">
-            Adakan ERP Lite
-          </p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Satis, stok, finans ve operasyon modulleri tek panelde yonetilir.
-          </p>
-        </div>
-      </SidebarFooter>
     </Sidebar>
   )
 }

@@ -17,3 +17,7 @@ node_modules
 coverage/
 tsconfig.tsbuildinfo
 .DS_Store
+
+backups/
+*.jsonl.gz
+*.jsonl.gz.partial

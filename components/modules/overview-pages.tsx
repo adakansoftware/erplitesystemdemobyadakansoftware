@@ -1,16 +1,21 @@
 'use client'
 
+import { useListFilter } from '@/hooks/use-list-filter'
+import { dueWindow, istanbulDate, needsStock } from '@/lib/data/follow-up'
+import { useProducts } from '@/hooks/queries/use-products'
+import { BarcodeStock } from './barcode-stock'
+import { operatingReport } from '@/lib/data/financial-report'
+import { ExcelExport } from './excel-actions'
 import Link from 'next/link'
 import { useMemo, useState } from 'react'
 import {
+  CalendarDays,
+  CircleAlert,
+  PackageOpen,
   ArrowLeftRight,
   ArrowUpRight,
   BarChart3,
-  Boxes,
   FileText,
-  Receipt,
-  TrendingUp,
-  Wallet,
 } from 'lucide-react'
 import {
   Area,
@@ -23,10 +28,9 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { RevenueChart } from '@/components/dashboard/revenue-chart'
-import { CategorySalesChart } from '@/components/dashboard/category-sales-chart'
+import { InvoiceCharts } from '@/components/dashboard/invoice-charts'
+import { useInvoices } from '@/hooks/queries/use-invoices'
 import { PageHeader } from '@/components/shared/page-header'
-import { StatCard } from '@/components/shared/stat-card'
 import { MetricGrid, SectionCard } from '@/components/shared/module-primitives'
 import { SearchInput } from '@/components/shared/search-input'
 import { Badge } from '@/components/ui/badge'
@@ -52,7 +56,6 @@ import {
   Card,
   CardAction,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
@@ -121,11 +124,16 @@ function isWithinPeriod(value: string, period: 'month' | 'quarter' | 'year' | 'a
 }
 
 export function DashboardPageClient() {
-  const { financeAccounts, invoices, products, quotations } = useErpCollections()
+  const { financeAccounts } = useErpCollections()
+  const { data: products = [], isLoading: loadingProducts, isError: productError, refetch: retryProducts } = useProducts()
+  const { data: invoices = [], isLoading, isError, refetch } = useInvoices()
 
-  const recentInvoices = invoices.slice(0, 5)
-  const lowStock = products.filter((product) => product.stock <= product.reorderPoint)
-  const monthlyRevenue = invoices
+  const recentInvoices = [...invoices].sort((a, b) => b.issueDate.localeCompare(a.issueDate)).slice(0, 5)
+  const overdue = invoices.filter((item) => item.status === 'overdue')
+  const upcoming = invoices.filter(dueWindow(istanbulDate()))
+  const lowStock = products.filter(needsStock)
+    .sort((a, b) => a.stock - b.stock)
+  const totalPaid = invoices
     .filter((invoice) => invoice.status === 'paid')
     .reduce((sum, invoice) => sum + invoiceTotals(invoice.lines).total, 0)
   const openInvoices = invoices
@@ -138,76 +146,68 @@ export function DashboardPageClient() {
   const cashPosition = financeAccounts.reduce((sum, account) => {
     return account.currency === 'TRY' ? sum + account.balance : sum
   }, 0)
-  const draftQuotations = quotations.filter((quotation) => quotation.status === 'draft').length
 
   return (
     <>
-      <PageHeader
-        title="Dashboard"
-        description="Isletmenizin satis, stok ve finans ozetine tek bakista ulasin."
-      >
-        <Button variant="outline" render={<Link href="/raporlar">Raporlar</Link>} />
+      <PageHeader title="Genel Bakış">
+        <Button variant="ghost" render={<Link href="/raporlar">Raporlar</Link>} />
+        <Button variant="outline" render={<Link href="/teklifler/yeni">Yeni Teklif</Link>} />
         <Button render={<Link href="/faturalar/yeni">Yeni Fatura</Link>} />
       </PageHeader>
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard
-          label="Aylik Ciro"
-          value={formatCurrency(monthlyRevenue)}
-          change={`${formatNumber(invoices.filter((item) => item.status === 'paid').length)} tahsilat`}
-          trend="up"
-          hint="odenen faturalar"
-          icon={TrendingUp}
-        />
-        <StatCard
-          label="Acik Faturalar"
-          value={formatCurrency(openInvoices)}
-          change={`${formatNumber(invoices.filter((item) => item.status === 'overdue').length)} gecikmis`}
-          trend="down"
-          hint="tahsilat bekleyen"
-          icon={Receipt}
-        />
-        <StatCard
-          label="Stok Degeri"
-          value={formatCurrency(stockValue)}
-          change={`${formatNumber(lowStock.length)} riskli urun`}
-          trend="up"
-          hint="guncel envanter"
-          icon={Boxes}
-        />
-        <StatCard
-          label="Nakit Pozisyon"
-          value={formatCurrency(cashPosition)}
-          change={`${formatNumber(draftQuotations)} taslak teklif`}
-          trend="up"
-          hint="TRY hesap bakiyesi"
-          icon={Wallet}
-        />
-      </div>
+      <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-border ring-1 ring-border xl:grid-cols-4">
+        {[
+          { label: 'Toplam tahsilat', value: totalPaid, href: '/faturalar?durum=paid' },
+          { label: 'Açık faturalar', value: openInvoices, href: '/faturalar?durum=open' },
+          { label: 'Stok değeri', value: stockValue, href: '/stok' },
+          { label: 'Nakit bakiye (TL)', value: cashPosition, href: '/kasa-banka' },
+        ].map(({ label, value, href }) => (
+          <div key={label} className="relative min-w-0 bg-card p-3 hover:bg-accent sm:p-5">
+            <dt className="text-xs font-medium text-muted-foreground sm:text-sm">
+              <Link href={href} className="after:absolute after:inset-0">{label}</Link>
+            </dt>
+            <dd className="mt-1 text-base font-semibold tracking-tight tabular-nums [overflow-wrap:anywhere] sm:text-xl 2xl:text-2xl">
+              {(href.startsWith('/faturalar') && (isLoading || isError)) || (href === '/stok' && (loadingProducts || productError)) ? '—' : formatCurrency(value)}
+            </dd>
+          </div>
+        ))}
+      </dl>
+
+      <nav aria-label="Günlük takip" className="grid divide-y rounded-xl border bg-card sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+        {[
+          { title: 'Vadesi geçen', icon: CircleAlert, href: '/faturalar?durum=overdue', count: overdue.length,
+            detail: formatCurrency(overdue.reduce((sum, row) => sum + invoiceTotals(row.lines).total, 0)), tone: 'bg-destructive/10 text-destructive' },
+          { title: 'Vadesi yaklaşan · 7 gün', icon: CalendarDays, href: '/faturalar?durum=week', count: upcoming.length,
+            detail: formatCurrency(upcoming.reduce((sum, row) => sum + invoiceTotals(row.lines).total, 0)), tone: 'bg-primary/10 text-primary' },
+          { title: 'Kritik stok', icon: PackageOpen, href: '/stok?filtre=restock', count: lowStock.length,
+            detail: lowStock.filter((row) => row.stock <= 0).length + ' tükenen', tone: 'bg-amber-500/10 text-amber-700 dark:text-amber-400' },
+        ].map(({ title, icon: Icon, href, count, detail, tone }) => {
+          const stock = href.startsWith('/stok')
+          const loading = stock ? loadingProducts : isLoading
+          const failed = stock ? productError : isError
+          return (
+            <Link key={href} href={href} className="flex min-w-0 items-center gap-3 p-4 hover:bg-muted/60">
+              <span className={'grid size-9 shrink-0 place-items-center rounded-lg ' + (count ? tone : 'bg-muted text-muted-foreground')}><Icon className="size-4" /></span>
+              <div>
+                <p className="text-sm font-medium">{title}</p>
+                <p className="text-xs text-muted-foreground tabular-nums">
+                  {failed ? 'Veri alınamadı' : loading ? 'Yükleniyor…' : count + (stock ? ' ürün' : ' fatura') + (count ? ' · ' + detail : '')}
+                </p>
+              </div>
+              <ArrowUpRight className="ml-auto size-4 shrink-0 text-muted-foreground" />
+            </Link>
+          )
+        })}
+      </nav>
+
+      {isError ? (
+        <div role="alert">Faturalar yüklenemedi. <Button variant="outline" onClick={() => void refetch()}>Tekrar dene</Button></div>
+      ) : isLoading ? (
+        <div role="status" className="grid h-64 place-items-center rounded-xl bg-muted">Grafikler yükleniyor…</div>
+      ) : <InvoiceCharts invoices={invoices} />}
 
       <div className="grid gap-4 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
-          <CardHeader>
-            <CardTitle>Gelir & Gider Trendi</CardTitle>
-            <CardDescription>Son 8 ayin finansal hareketi</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <RevenueChart />
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle>Kategori Bazli Satis</CardTitle>
-            <CardDescription>Bu ayin dagilimi</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <CategorySalesChart />
-          </CardContent>
-        </Card>
-      </div>
-
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
+        <Card className="min-w-0 lg:col-span-2">
           <CardHeader>
             <CardTitle>Son Faturalar</CardTitle>
             <CardAction>
@@ -216,7 +216,7 @@ export function DashboardPageClient() {
                 size="sm"
                 render={
                   <Link href="/faturalar">
-                    Tumu
+                    Tümü
                     <ArrowUpRight />
                   </Link>
                 }
@@ -227,38 +227,42 @@ export function DashboardPageClient() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="pl-6">Fatura</TableHead>
-                  <TableHead>Musteri</TableHead>
-                  <TableHead>Tarih</TableHead>
+                  <TableHead className="pl-4">Fatura</TableHead>
+                  <TableHead className="hidden sm:table-cell">Müşteri</TableHead>
+                  <TableHead className="hidden md:table-cell">Tarih</TableHead>
                   <TableHead className="text-right">Tutar</TableHead>
-                  <TableHead className="pr-6 text-right">Durum</TableHead>
+                  <TableHead className="pr-4 text-right">Durum</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
+                {!recentInvoices.length && (
+                  <TableRow><TableCell colSpan={5} className="py-8 text-center text-muted-foreground">{isLoading ? 'Yükleniyor…' : isError ? 'Veri alınamadı.' : 'Henüz fatura yok.'}</TableCell></TableRow>
+                )}
                 {recentInvoices.map((invoice) => {
                   const { total } = invoiceTotals(invoice.lines)
                   const meta = invoiceStatusMeta[invoice.status]
 
                   return (
                     <TableRow key={invoice.id}>
-                      <TableCell className="pl-6 font-medium">
+                      <TableCell className="pl-4 font-medium">
                         <Link
                           href={`/faturalar/${invoice.id}`}
                           className="hover:underline"
                         >
                           {invoice.id}
                         </Link>
+                        <span className="block max-w-28 truncate text-xs text-muted-foreground sm:hidden">{invoice.customer}</span>
                       </TableCell>
-                      <TableCell className="text-muted-foreground">
+                      <TableCell className="hidden text-muted-foreground sm:table-cell">
                         {invoice.customer}
                       </TableCell>
-                      <TableCell className="text-muted-foreground">
+                      <TableCell className="hidden text-muted-foreground md:table-cell">
                         {formatDate(invoice.issueDate)}
                       </TableCell>
-                      <TableCell className="text-right font-medium">
+                      <TableCell className="text-right font-medium tabular-nums">
                         {formatCurrency(total)}
                       </TableCell>
-                      <TableCell className="pr-6 text-right">
+                      <TableCell className="pr-4 text-right">
                         <Badge variant={meta.variant}>{meta.label}</Badge>
                       </TableCell>
                     </TableRow>
@@ -271,21 +275,22 @@ export function DashboardPageClient() {
 
         <Card>
           <CardHeader>
-            <CardTitle>Dusuk Stok Uyarilari</CardTitle>
+            <CardTitle>Kritik stoklar <span className="ml-1 text-muted-foreground">{loadingProducts || productError ? '—' : lowStock.length}</span></CardTitle>
             <CardAction>
               <Button
                 variant="ghost"
                 size="sm"
                 render={
-                  <Link href="/stok">
-                    Stok
+                  <Link href="/stok?filtre=restock">
+                    Tümü
                     <ArrowUpRight />
                   </Link>
                 }
               />
             </CardAction>
           </CardHeader>
-          <CardContent className="flex flex-col gap-3">
+          <CardContent className="flex flex-col divide-y">
+            {productError ? <Button variant="outline" onClick={() => void retryProducts()}>Tekrar dene</Button> : loadingProducts ? <p>Yükleniyor…</p> : !lowStock.length && <p className="text-sm text-muted-foreground">Kritik seviyede ürün yok.</p>}
             {lowStock.slice(0, 5).map((product) => {
               const status = getStockStatus(product)
 
@@ -293,7 +298,7 @@ export function DashboardPageClient() {
                 <Link
                   key={product.id}
                   href={`/urunler/${product.id}`}
-                  className="flex items-center justify-between gap-3 rounded-lg border p-3 transition-colors hover:bg-muted/50"
+                  className="flex items-center justify-between gap-3 py-3 transition-colors first:pt-0 hover:text-primary"
                 >
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium">{product.name}</p>
@@ -315,7 +320,9 @@ export function DashboardPageClient() {
 export function StockPageClient() {
   const { addStockMovement, products, stockMovements, warehouses } = useErpCollections()
   const [query, setQuery] = useState('')
-  const [stockTab, setStockTab] = useState('all')
+  const [stockTab, setStockTab] = useListFilter('filtre', ['critical', 'low', 'healthy', 'restock'], 'all')
+  const { isLoading, isError, refetch } = useProducts()
+  const [visible, setVisible] = useState(12)
   const [movementTab, setMovementTab] = useState('all')
   const [transferOpen, setTransferOpen] = useState(false)
   const [transferForm, setTransferForm] = useState({
@@ -329,10 +336,7 @@ export function StockPageClient() {
   const normalizedQuery = normalize(query)
   const totalCapacity = warehouses.reduce((sum, item) => sum + item.capacity, 0)
   const totalUsed = warehouses.reduce((sum, item) => sum + item.used, 0)
-  const criticalProducts = products.filter((product) => product.stock === 0)
-  const lowProducts = products.filter(
-    (product) => product.stock > 0 && product.stock <= product.reorderPoint,
-  )
+  const criticalProducts = products.filter((product) => product.stock <= 0)
   const activeProducts = products.filter((product) => product.status === 'active')
 
   const filteredProducts = useMemo(() => {
@@ -353,8 +357,9 @@ export function StockPageClient() {
         return false
       }
 
+      if (stockTab === 'restock') return needsStock(product)
       if (stockTab === 'critical') {
-        return product.stock === 0
+        return product.stock <= 0
       }
 
       if (stockTab === 'low') {
@@ -389,48 +394,52 @@ export function StockPageClient() {
 
       return movementTab === 'all' ? true : movement.type === movementTab
     })
-  }, [movementTab, normalizedQuery])
+  }, [movementTab, normalizedQuery, stockMovements])
+
+  if (isLoading) return <p role="status">Stoklar yükleniyor…</p>
+  if (isError) return <div role="alert">Stoklar yüklenemedi. <Button variant="outline" onClick={() => void refetch()}>Tekrar dene</Button></div>
 
   return (
     <>
       <PageHeader
         title="Stok"
-        description="Depolar, doluluk oranlari ve son stok hareketleri ayni ekranda izlenir."
+        description="Depo doluluğu, ürün miktarları ve stok hareketleri."
       >
         <Button variant="outline" onClick={() => setTransferOpen(true)}>
           <ArrowLeftRight data-icon="inline-start" />
-          Depo Transferi
+          Depo transferi
         </Button>
+        <BarcodeStock />
       </PageHeader>
 
       <MetricGrid
         items={[
-          { label: 'Depo Sayisi', value: formatNumber(warehouses.length) },
-          { label: 'Aktif Urun', value: formatNumber(activeProducts.length) },
+          { label: 'Depo sayısı', value: formatNumber(warehouses.length) },
+          { label: 'Aktif ürün', value: formatNumber(activeProducts.length) },
           {
-            label: 'Kritik Stok',
+            label: 'Stok yok',
             value: formatNumber(criticalProducts.length),
             badge: 'Acil',
             badgeVariant: 'destructive',
           },
           {
-            label: 'Kullanilan Alan',
+            label: 'Kullanılan alan',
             value: formatNumber(totalUsed),
-            badge: `${Math.round((totalUsed / totalCapacity) * 100)}%`,
+            badge: `${totalCapacity ? Math.round((totalUsed / totalCapacity) * 100) : 0}%`,
             badgeVariant: 'info',
           },
         ]}
       />
 
       <SectionCard
-        title="Stok Kartlari"
-        description="Canli urun stoklari ve yeniden siparis durumu"
+        title="Stok kartları"
+        description="Ürün miktarları ve yeniden sipariş eşikleri"
         action={
           <div className="w-full max-w-xs">
             <SearchInput
               value={query}
               onChange={setQuery}
-              placeholder="Urun, SKU veya marka ara..."
+              placeholder="Ürün, SKU veya marka ara…"
               inputClassName="h-9 rounded-lg"
             />
           </div>
@@ -438,15 +447,16 @@ export function StockPageClient() {
         contentClassName="space-y-4"
       >
         <Tabs value={stockTab} onValueChange={setStockTab}>
-          <TabsList>
-            <TabsTrigger value="all">Tum Urunler</TabsTrigger>
+          <TabsList className="max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto">
+            <TabsTrigger value="all">Tümü</TabsTrigger>
+            <TabsTrigger value="restock">Kritik stok</TabsTrigger>
             <TabsTrigger value="critical">Stok Yok</TabsTrigger>
-            <TabsTrigger value="low">Dusuk Stok</TabsTrigger>
+            <TabsTrigger value="low">Düşük stok</TabsTrigger>
             <TabsTrigger value="healthy">Yeterli</TabsTrigger>
           </TabsList>
           <TabsContent value={stockTab} className="space-y-4">
             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-              {filteredProducts.slice(0, 9).map((product) => {
+              {filteredProducts.slice(0, visible).map((product) => {
                 const stockMeta = getStockStatus(product)
                 const statusMeta = productStatusMeta[product.status]
 
@@ -475,7 +485,7 @@ export function StockPageClient() {
                         </p>
                       </div>
                       <div className="rounded-lg border p-3">
-                        <p className="text-xs text-muted-foreground">Esik</p>
+                        <p className="text-xs text-muted-foreground">Eşik</p>
                         <p className="mt-1 font-medium">
                           {product.reorderPoint} {product.unit}
                         </p>
@@ -489,13 +499,19 @@ export function StockPageClient() {
                 )
               })}
             </div>
+            {!filteredProducts.length && <p className="py-5 text-center text-muted-foreground">Bu filtreye uygun ürün yok.</p>}
+            {filteredProducts.length > visible && (
+              <Button variant="outline" className="w-full" onClick={() => setVisible(visible + 12)}>
+                Daha fazla göster ({filteredProducts.length - visible} ürün kaldı)
+              </Button>
+            )}
           </TabsContent>
         </Tabs>
       </SectionCard>
 
       <div className="grid gap-4 xl:grid-cols-3">
         {warehouses.map((warehouse) => {
-          const usage = Math.round((warehouse.used / warehouse.capacity) * 100)
+          const usage = warehouse.capacity ? Math.round((warehouse.used / warehouse.capacity) * 100) : 0
           return (
             <SectionCard
               key={warehouse.id}
@@ -547,13 +563,13 @@ export function StockPageClient() {
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead className="pl-6">Hareket</TableHead>
+              <TableHead className="pl-4">Hareket</TableHead>
               <TableHead>Urun</TableHead>
               <TableHead>Depo</TableHead>
               <TableHead>Tarih</TableHead>
               <TableHead>Miktar</TableHead>
               <TableHead>Referans</TableHead>
-              <TableHead className="pr-6 text-right">Tip</TableHead>
+              <TableHead className="pr-4 text-right">Tip</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -561,7 +577,7 @@ export function StockPageClient() {
               const meta = movementMeta[movement.type]
               return (
                 <TableRow key={movement.id} id={movement.id} className="scroll-mt-24">
-                  <TableCell className="pl-6 font-medium">{movement.id}</TableCell>
+                  <TableCell className="pl-4 font-medium">{movement.id}</TableCell>
                   <TableCell>
                     <div className="flex flex-col">
                       <span>{movement.product}</span>
@@ -582,7 +598,7 @@ export function StockPageClient() {
                   <TableCell className="text-muted-foreground">
                     {movement.relatedDoc ?? movement.note}
                   </TableCell>
-                  <TableCell className="pr-6 text-right">
+                  <TableCell className="pr-4 text-right">
                     <Badge variant={meta.variant}>{meta.label}</Badge>
                   </TableCell>
                 </TableRow>
@@ -755,7 +771,7 @@ export function StockPageClient() {
 }
 
 export function ReportsPageClient() {
-  const { deals, invoices, leads, products, quotations, transactions, warehouses } = useErpCollections()
+  const { deals, invoices, leads, products, quotations, transactions, warehouses, financeAccounts, error } = useErpCollections()
   const [reportTab, setReportTab] = useState('summary')
   const [period, setPeriod] = useState<'month' | 'quarter' | 'year' | 'all'>('quarter')
 
@@ -784,12 +800,14 @@ export function ReportsPageClient() {
       ),
     [period, quotations, referenceDate],
   )
+  const [expenseSelection, setExpenseSelection] = useState<Record<string, boolean>>({})
+  const tlAccounts = useMemo(() => new Set(financeAccounts.filter(row => row.currency === 'TRY').map(row => row.id)), [financeAccounts])
   const filteredTransactions = useMemo(
     () =>
-      transactions.filter((item) =>
+      transactions.filter((item) => tlAccounts.has(item.financeAccountId ?? '') &&
         isWithinPeriod(item.date, period, referenceDate),
       ),
-    [period, referenceDate, transactions],
+    [period, referenceDate, transactions, tlAccounts],
   )
   const filteredLeads = useMemo(
     () =>
@@ -814,7 +832,7 @@ export function ReportsPageClient() {
   )
 
   const topCustomers = useMemo(() => {
-    const totals = filteredInvoices.reduce<Record<string, number>>((accumulator, invoice) => {
+    const totals = filteredInvoices.filter(row => !['cancelled','draft'].includes(row.status)).reduce<Record<string, number>>((accumulator, invoice) => {
       const total = invoiceTotals(invoice.lines).total
       accumulator[invoice.customer] = (accumulator[invoice.customer] ?? 0) + total
       return accumulator
@@ -842,6 +860,7 @@ export function ReportsPageClient() {
     }
 
     filteredInvoices.forEach((invoice) => {
+      if (invoice.status === 'draft' || invoice.status === 'cancelled') return
       const monthKey = invoice.issueDate.slice(0, 7)
       if (monthMap.has(monthKey)) {
         monthMap.set(
@@ -874,9 +893,8 @@ export function ReportsPageClient() {
 
     return Object.entries(grouped)
       .sort((a, b) => a[0].localeCompare(b[0]))
-      .slice(-10)
       .map(([date, totals]) => ({
-        date: date.slice(5),
+        date,
         gelir: totals.gelir,
         gider: totals.gider,
       }))
@@ -895,13 +913,18 @@ export function ReportsPageClient() {
     ]
   }, [deals, filteredLeads])
 
-  const totalIncome = filteredTransactions
-    .filter((transaction) => transaction.type === 'income')
-    .reduce((sum, transaction) => sum + transaction.amount, 0)
-  const totalExpense = filteredTransactions
-    .filter((transaction) => transaction.type === 'expense')
-    .reduce((sum, transaction) => sum + transaction.amount, 0)
-  const netCashPosition = totalIncome - totalExpense
+  const categories = [...new Set(filteredTransactions.filter(row => row.type === 'expense').map(row => row.category || 'Kategorisiz'))]
+  const operatingCategories = categories.filter(name => {
+    if (Object.hasOwn(expenseSelection, name)) return expenseSelection[name]
+    return !['tedarik','mal alımı','mal alimi','stok','transfer','satın alma','satin alma'].includes(name.trim().toLocaleLowerCase('tr-TR'))
+  })
+  const report = operatingReport(filteredInvoices, products, filteredTransactions, operatingCategories)
+  const { income: totalIncome, expense: totalExpense, netCash: netCashPosition } = report
+  const results: [string, number][] = [
+    ['Satışlar (KDV hariç)', report.sales], ['Maliyeti bilinmeyen satışlar', report.missingSales],
+    ['Satılan ürün maliyeti', report.cost], ['Brüt kâr / zarar', report.gross],
+    ['Seçili giderler', report.operating], ['Tahmini faaliyet sonucu', report.result],
+  ]
   const crmConversionRate = filteredLeads.length
     ? (crmFunnelData[3].count / filteredLeads.length) * 100
     : 0
@@ -923,7 +946,7 @@ export function ReportsPageClient() {
     <>
       <PageHeader
         title="Raporlar"
-        description="Satis, tahsilat ve stok performansini yonetim ozetleriyle izleyin."
+        description={'Dönem sonu · ' + formatDate(referenceDate.toLocaleDateString('sv-SE'))}
       >
         <Select
           value={period}
@@ -938,15 +961,15 @@ export function ReportsPageClient() {
             <SelectItem value="month">Son 1 Ay</SelectItem>
             <SelectItem value="quarter">Son 3 Ay</SelectItem>
             <SelectItem value="year">Son 12 Ay</SelectItem>
-            <SelectItem value="all">Tum Veriler</SelectItem>
+            <SelectItem value="all">Tüm veriler</SelectItem>
           </SelectContent>
         </Select>
       </PageHeader>
 
       <MetricGrid
         items={[
-          { label: 'Aylik Ciro', value: formatCurrency(monthlyRevenue) },
-          { label: 'Acik Tahsilat', value: formatCurrency(openReceivables) },
+          { label: 'Ödenen faturalar', value: formatCurrency(monthlyRevenue) },
+          { label: 'Açık tahsilat', value: formatCurrency(openReceivables) },
           { label: 'Teklif Hacmi', value: formatCurrency(quotationVolume) },
           {
             label: 'Stok Riski',
@@ -957,13 +980,15 @@ export function ReportsPageClient() {
         ]}
       />
 
+      {error && <p role="alert">Bazı veriler yüklenemedi. Rapor eksik olabilir.</p>}
       <Tabs value={reportTab} onValueChange={setReportTab}>
-        <TabsList>
-          <TabsTrigger value="summary">Yonetici Ozeti</TabsTrigger>
-          <TabsTrigger value="sales">Satis Belgeleri</TabsTrigger>
-          <TabsTrigger value="stock">Stok Sagligi</TabsTrigger>
-          <TabsTrigger value="cashflow">Nakit Akisi</TabsTrigger>
-          <TabsTrigger value="crm">CRM Ozeti</TabsTrigger>
+        <TabsList className="max-w-full flex-wrap group-data-horizontal/tabs:h-auto">
+          <TabsTrigger value="summary">Yönetici özeti</TabsTrigger>
+          <TabsTrigger value="sales">Satış belgeleri</TabsTrigger>
+          <TabsTrigger value="stock">Stok sağlığı</TabsTrigger>
+          <TabsTrigger value="profit">Kâr / zarar</TabsTrigger>
+          <TabsTrigger value="cashflow">Nakit akışı</TabsTrigger>
+          <TabsTrigger value="crm">CRM özeti</TabsTrigger>
         </TabsList>
 
         <TabsContent value="summary">
@@ -1071,12 +1096,12 @@ export function ReportsPageClient() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="pl-6">Tip</TableHead>
+                  <TableHead className="pl-4">Tip</TableHead>
                   <TableHead>Belge No</TableHead>
                   <TableHead>Musteri</TableHead>
                   <TableHead>Tarih</TableHead>
                   <TableHead className="text-right">Toplam</TableHead>
-                  <TableHead className="pr-6 text-right">Durum</TableHead>
+                  <TableHead className="pr-4 text-right">Durum</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -1103,7 +1128,7 @@ export function ReportsPageClient() {
                   .sort((a, b) => b.date.localeCompare(a.date))
                   .map((item) => (
                     <TableRow key={item.id}>
-                      <TableCell className="pl-6">{item.type}</TableCell>
+                      <TableCell className="pl-4">{item.type}</TableCell>
                       <TableCell className="font-medium">
                         <Link href={item.href} className="hover:underline">
                           {item.id}
@@ -1118,7 +1143,7 @@ export function ReportsPageClient() {
                       <TableCell className="text-right font-medium">
                         {formatCurrency(item.total)}
                       </TableCell>
-                      <TableCell className="pr-6 text-right">
+                      <TableCell className="pr-4 text-right">
                         <Badge variant={item.meta.variant}>{item.meta.label}</Badge>
                       </TableCell>
                     </TableRow>
@@ -1207,18 +1232,51 @@ export function ReportsPageClient() {
             </SectionCard>
           </div>
         </TabsContent>
-        <TabsContent value="cashflow">
+        <TabsContent value="profit">
+          <SectionCard title="Tahmini kâr / zarar" description="Fatura tarihine göre KDV hariç satışlar ve güncel ürün maliyetleri. Taslaklar ve iptaller hariç."
+            action={<ExcelExport name="finans-raporu" sheets={() => [
+              {title:'Tahmini faaliyet sonucu', headers:['Kalem','Tutar (TL)'], rows:results},
+              {title:'Nakit akışı', headers:['Tarih','Giriş','Çıkış','Net'], rows:cashflowData.map(row => [row.date,row.gelir,row.gider,row.gelir-row.gider])},
+              {title:'Gider seçimi', headers:['Kategori','Dahil'], rows:categories.map(name => [name,operatingCategories.includes(name) ? 'Evet' : 'Hayır'])},
+            ]} />}>
+            <div className="grid gap-6 lg:grid-cols-2">
+              <dl className="divide-y text-sm tabular-nums">
+                {results.map(([label, value], i) => (
+                  <div key={label} className="flex flex-wrap justify-between gap-2 py-3 last:font-semibold">
+                    <dt>{label}</dt><dd className={i === 5 ? value < 0 ? 'text-destructive' : 'text-primary' : ''}>{formatCurrency(value)}</dd>
+                  </div>
+                ))}
+              </dl>
+              <div className="space-y-3 rounded-xl bg-muted/50 p-4 text-sm">
+                <strong>Faaliyet giderleri</strong>
+                <p className="text-xs text-muted-foreground">TL çıkışlarından giderleri seçin. Stok alımını iki kez saymamak için tedarik ve transfer kategorileri varsayılan olarak hariçtir.</p>
+                {!categories.length && <p>Bu dönemde TL gideri yok.</p>}
+                {categories.map(name => <label key={name} className="flex items-center gap-2">
+                  <input type="checkbox" checked={operatingCategories.includes(name)} onChange={event => {
+                    const checked = event.target.checked
+                    setExpenseSelection(old => ({ ...old, [name]: checked }))
+                  }} />{name}
+                </label>)}
+                {report.missingLines > 0 && <p role="status">{report.missingLines} satırın maliyeti bilinmiyor. Bu satışlar kâr hesabından çıkarıldı.</p>}
+                <p className="text-xs text-muted-foreground">Yönetim tahmini. Geçmiş maliyet değişimleri ve vergi karşılıkları hesaplanmaz.</p>
+              </div>
+            </div>
+          </SectionCard>
+        </TabsContent>
+        <TabsContent value="cashflow" className="space-y-4">
           <MetricGrid
             items={[
               { label: 'Toplam Gelir', value: formatCurrency(totalIncome) },
               { label: 'Toplam Gider', value: formatCurrency(totalExpense) },
-              { label: 'Net Pozisyon', value: formatCurrency(netCashPosition) },
+              { label: 'Net nakit akışı', value: formatCurrency(netCashPosition) },
             ]}
           />
           <SectionCard
-            title="Gunluk Nakit Akisi"
-            description="Gelir ve gider hareketlerinin son 10 gunluk trendi"
+            title="Günlük nakit akışı"
+            action={<ExcelExport name="nakit-akisi" sheets={() => [{title:'Nakit akışı',headers:['Tarih','Giriş','Çıkış','Net'],rows:cashflowData.map(row => [row.date,row.gelir,row.gider,row.gelir-row.gider])}]} />}
+            description="Seçili dönemdeki TL hesap hareketleri"
           >
+            {!cashflowData.length && <p className="text-sm text-muted-foreground">Seçili dönemde TL hareketi bulunamadı.</p>}
             <ChartContainer config={cashflowChartConfig} className="h-[300px] w-full">
               <LineChart data={cashflowData} margin={{ top: 8, right: 8, left: 8 }}>
                 <CartesianGrid vertical={false} strokeDasharray="3 3" />

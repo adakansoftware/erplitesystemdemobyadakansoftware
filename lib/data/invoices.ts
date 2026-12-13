@@ -7,13 +7,14 @@ export const invoiceStatusMeta: Record<
   { label: string; variant: BadgeVariant }
 > = {
   draft: { label: 'Taslak', variant: 'secondary' },
-  sent: { label: 'Gonderildi', variant: 'info' },
-  paid: { label: 'Odendi', variant: 'success' },
-  overdue: { label: 'Gecikmis', variant: 'destructive' },
-  cancelled: { label: 'Iptal', variant: 'warning' },
+  sent: { label: 'Gönderildi', variant: 'info' },
+  paid: { label: 'Ödendi', variant: 'success' },
+  overdue: { label: 'Gecikmiş', variant: 'destructive' },
+  cancelled: { label: 'İptal', variant: 'warning' },
 }
 
 export type InvoiceLine = {
+  productId?: string
   product: string
   quantity: number
   unitPrice: number

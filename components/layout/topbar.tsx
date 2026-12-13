@@ -87,7 +87,7 @@ export function Topbar() {
   }
 
   return (
-    <header className="sticky top-0 z-30 border-b bg-background/80 backdrop-blur-md">
+    <header className="sticky top-0 z-30 border-b bg-card">
       <div className="flex h-16 shrink-0 items-center gap-2 px-4 md:px-6">
         <SidebarTrigger className="-ml-1" />
         <Separator orientation="vertical" className="mr-1 h-6 max-md:hidden" />
@@ -97,8 +97,8 @@ export function Topbar() {
             value={searchValue}
             onChange={setSearchValue}
             onKeyDown={handleSearchKeyDown}
-            placeholder="Urun, fatura, teklif veya cari ara..."
-            inputClassName="h-9 rounded-lg"
+            placeholder="Ürün, fatura, teklif veya cari ara..."
+            inputClassName="h-9 rounded-lg border-transparent bg-muted shadow-none"
           />
         </div>
 
@@ -107,7 +107,7 @@ export function Topbar() {
             variant="ghost"
             size="icon"
             className="rounded-lg md:hidden"
-            aria-label={mobileSearchOpen ? 'Aramayi kapat' : 'Aramayi ac'}
+            aria-label={mobileSearchOpen ? 'Aramayı kapat' : 'Aramayı aç'}
             onClick={() => setMobileSearchOpen((current) => !current)}
           >
             <Search />
@@ -117,7 +117,7 @@ export function Topbar() {
             variant="ghost"
             size="icon"
             className="rounded-lg"
-            aria-label="Temayi degistir"
+            aria-label="Temayı değiştir"
             onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
           >
             <Sun className="hidden dark:block" />
@@ -175,7 +175,7 @@ export function Topbar() {
               render={
                 <Button className="rounded-lg max-sm:size-9 max-sm:p-0">
                   <Plus data-icon="inline-start" />
-                  <span className="max-sm:hidden">Hizli Olustur</span>
+                  <span className="max-sm:hidden">Hızlı oluştur</span>
                 </Button>
               }
             />
@@ -253,7 +253,7 @@ export function Topbar() {
             onChange={setSearchValue}
             onKeyDown={handleSearchKeyDown}
             autoFocus
-            placeholder="ERP icinde ara..."
+            placeholder="ERP içinde ara..."
             inputClassName="h-9 rounded-lg"
           />
         </div>

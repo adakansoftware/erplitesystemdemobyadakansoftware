@@ -33,27 +33,27 @@ export type NavGroup = {
 export const navGroups: NavGroup[] = [
   {
     label: 'Genel',
-    items: [{ title: 'Dashboard', href: '/', icon: LayoutDashboard }],
+    items: [{ title: 'Genel Bakış', href: '/', icon: LayoutDashboard }],
   },
   {
-    label: 'CRM',
+    label: 'Müşteri ilişkileri',
     items: [
-      { title: 'Leads', href: '/leads', icon: UserPlus },
-      { title: 'Musteriler', href: '/musteriler', icon: Users },
+      { title: 'Aday Müşteriler', href: '/leads', icon: UserPlus },
+      { title: 'Müşteriler', href: '/musteriler', icon: Users },
       { title: 'Firmalar', href: '/firmalar', icon: Building2 },
-      { title: 'Anlasmalar', href: '/anlasmalar', icon: Handshake },
-      { title: 'Pipeline', href: '/pipeline', icon: KanbanSquare },
-      { title: 'Gorevler', href: '/gorevler', icon: CheckSquare },
+      { title: 'Anlaşmalar', href: '/anlasmalar', icon: Handshake },
+      { title: 'Satış Hunisi', href: '/pipeline', icon: KanbanSquare },
+      { title: 'Görevler', href: '/gorevler', icon: CheckSquare },
     ],
   },
   {
-    label: 'ERP',
+    label: 'Ticari işlemler',
     items: [
-      { title: 'Urunler', href: '/urunler', icon: Package },
+      { title: 'Ürünler', href: '/urunler', icon: Package },
       { title: 'Stok', href: '/stok', icon: Warehouse },
       { title: 'Teklifler', href: '/teklifler', icon: FileText },
       { title: 'Faturalar', href: '/faturalar', icon: Receipt },
-      { title: 'Satin Alma', href: '/satin-alma', icon: ShoppingCart },
+      { title: 'Satın Alma', href: '/satin-alma', icon: ShoppingCart },
       { title: 'Kasa & Banka', href: '/kasa-banka', icon: Wallet },
       { title: 'Cari Hesaplar', href: '/cari-hesaplar', icon: ArrowLeftRight },
     ],

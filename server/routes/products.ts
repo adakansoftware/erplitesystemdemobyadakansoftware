@@ -1,11 +1,13 @@
+import { productImport } from '../../lib/product-import'
+import { randomUUID } from 'node:crypto'
 import { Hono } from 'hono'
-import { and, eq, ilike, inArray, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, eq, ilike, inArray, or, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../db/client'
 import { productCategories, products, stockMovements, users, warehouses } from '../db/schema'
 import { audit } from '../lib/audit'
 import { cached, invalidate, tenantCacheKey, tenantCachePattern } from '../lib/cache'
-import { insertWithGeneratedId, nextSequenceId } from '../lib/ids'
+import { insertWithGeneratedId, isUniqueViolation, nextSequenceId } from '../lib/ids'
 import { attachProductStocks, getProductStock } from '../lib/rules'
 import { created, fail, ok } from '../lib/http'
 import { requireRole } from '../middleware/auth'
@@ -109,6 +111,7 @@ productsRoutes.get('/', async (c) => {
         .select()
         .from(products)
         .where(filters.length ? and(...filters) : undefined)
+        .orderBy(asc(products.id))
         .limit(limit)
         .offset(offset),
       db
@@ -295,6 +298,36 @@ productsRoutes.get('/:id/stock', async (c) => {
     .groupBy(stockMovements.warehouseId)
 
   return ok(c, rows)
+})
+
+productsRoutes.post('/import', requireRole('admin', 'manager'), validate(productImport), async (c) => {
+  const tenantId = c.get('tenantId')
+  if (!tenantId) return fail(c, 403, 'İşletme gerekli.')
+  const rows = c.get('validatedBody') as z.infer<typeof productImport>
+  try {
+    const conflict = await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${tenantId}))`)
+      const [existing] = await tx.select({ sku: products.sku }).from(products).where(and(
+        eq(products.tenantId, tenantId),
+        or(inArray(products.sku, rows.map((row) => row.sku)),
+          inArray(products.barcode, rows.map((row) => row.barcode).filter(Boolean))),
+      )).limit(1)
+      if (existing) return existing
+      await tx.insert(products).values(rows.map((row) => ({
+        ...row, id: 'XL' + randomUUID().replaceAll('-', '').slice(0,18), tenantId,
+        barcode: row.barcode || null, costPrice: String(row.costPrice),
+        salePrice: String(row.salePrice), taxRate: String(row.taxRate),
+      })))
+    })
+    if (conflict) return fail(c, 409, 'SKU veya barkod kayıtlı (' + conflict.sku + '). Hiçbir ürün eklenmedi.')
+  } catch (error) {
+    if (isUniqueViolation(error)) return fail(c, 409, 'Tekrarlı kayıt. Hiçbir ürün eklenmedi.')
+    throw error
+  }
+  await invalidate(tenantCachePattern('products:list', tenantId))
+  await invalidate(tenantCachePattern('stock:summary', tenantId))
+  await audit({ userId: c.get('user')?.id, entity: 'products_import', action: 'create', newValues: { count: rows.length } })
+  return created(c, { count: rows.length })
 })
 
 productsRoutes.post('/', validate(createSchema), async (c) => {

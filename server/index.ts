@@ -1,11 +1,14 @@
+import { backup } from './lib/backup'
+import { remind } from './lib/reminders'
+import { istanbulDate } from '../lib/data/follow-up'
 import { serve } from '@hono/node-server'
 import type { IncomingMessage } from 'node:http'
 import cron from 'node-cron'
-import { eq, inArray } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { app } from './app'
 import { db } from './db/client'
-import { currentAccounts, invoices, users } from './db/schema'
+import { invoices, users } from './db/schema'
 import { verifyToken } from './lib/auth'
 import { eventBus } from './lib/event-bus'
 import { escapeHtml } from './lib/html'
@@ -47,8 +50,9 @@ eventBus.on('purchase.received', ({ purchaseId, userId }) => {
   notifyUser(userId, 'purchase.received', { purchaseId })
 })
 
-eventBus.on('stock.low', async ({ productId, qty, threshold }) => {
-  const admins = await db.select().from(users).where(eq(users.role, 'admin'))
+eventBus.on('stock.low', async ({ productId, qty, threshold, tenantId }) => {
+  if (!tenantId) return
+  const admins = await db.select().from(users).where(and(eq(users.role, 'admin'), eq(users.tenantId, tenantId)))
   const html = `
     <p>Kritik stok bildirimi olustu.</p>
     <p>Urun: ${escapeHtml(productId)}</p>
@@ -69,58 +73,18 @@ eventBus.on('stock.low', async ({ productId, qty, threshold }) => {
   )
 })
 
+const schedule = { timezone: 'Europe/Istanbul', noOverlap: true }
 cron.schedule('0 8 * * *', async () => {
-  const today = new Date().toISOString().slice(0, 10)
-  const overdueInvoices = await db
-    .select()
-    .from(invoices)
-    .where(eq(invoices.status, 'overdue'))
-
-  const pendingOverdue = overdueInvoices.filter((invoice) => invoice.dueDate < today)
-  if (!pendingOverdue.length) {
-    return
-  }
-
-  const admins = await db.select().from(users).where(eq(users.role, 'admin'))
-  const accountIds = pendingOverdue
-    .map((invoice) => invoice.currentAccountId)
-    .filter((value): value is string => Boolean(value))
-  const relatedAccounts = accountIds.length
-    ? await db.select().from(currentAccounts).where(inArray(currentAccounts.id, accountIds))
-    : []
-  const accountMap = new Map(relatedAccounts.map((account) => [account.id, account]))
-
-  const html = `
-    <h2>ERP Lite Gecikmis Fatura Ozeti</h2>
-    <ul>
-      ${pendingOverdue
-        .map((invoice) => {
-          const account = invoice.currentAccountId
-            ? accountMap.get(invoice.currentAccountId)
-            : null
-          return `<li>${escapeHtml(invoice.id)} - ${escapeHtml(invoice.customer)} - Vade: ${escapeHtml(invoice.dueDate)}${
-            account?.email ? ` - ${escapeHtml(account.email)}` : ''
-          }</li>`
-        })
-        .join('')}
-    </ul>
-  `
-
-  await Promise.all(
-    admins
-      .filter((admin) => admin.active)
-      .map((admin) =>
-        sendQueuedMail({
-          to: admin.email,
-          subject: 'Gecikmis Fatura Ozeti',
-          html,
-        }),
-      ),
-  )
-})
+  await remind().catch(() => logger.error('Vade hatırlatma görevi başarısız'))
+}, schedule)
+if (process.env.BACKUP_DIR !== '') {
+  cron.schedule('0 2 * * *', async () => {
+    await backup().catch(() => logger.error('Yedekleme başarısız'))
+  }, schedule)
+}
 
 cron.schedule('0 * * * *', async () => {
-  const today = new Date().toISOString().slice(0, 10)
+  const today = istanbulDate()
   const overdueInvoices = await db
     .select()
     .from(invoices)
@@ -133,7 +97,7 @@ cron.schedule('0 * * * *', async () => {
         db
           .update(invoices)
           .set({ status: 'overdue', updatedAt: new Date() })
-          .where(eq(invoices.id, invoice.id)),
+          .where(and(eq(invoices.id, invoice.id), eq(invoices.status, 'sent'))),
       ),
   )
 })

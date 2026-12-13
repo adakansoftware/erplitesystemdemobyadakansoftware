@@ -86,7 +86,7 @@ beforeEach(() => {
     .mockImplementationOnce(() => ({
       from: () => ({
         where: () => ({
-          limit: () => ({
+          orderBy: () => ({ limit: () => ({
             offset: async () => [
               {
                 id: 'FT-001',
@@ -98,7 +98,7 @@ beforeEach(() => {
                 relatedQuotationId: null,
               },
             ],
-          }),
+          }) }),
         }),
       }),
     }))
@@ -228,5 +228,69 @@ describe('PUT /api/invoices/:id/status', () => {
     )
 
     expect(response.status).toBe(400)
+  })
+})
+
+describe('e-Arşiv local simulator', () => {
+  const path = '/api/invoices/FT-001/e-arsiv/test'
+  const request = (body?: object) => appModule.app.request(path, {
+    method: body ? 'POST' : 'GET',
+    headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+
+  function setup(status = 'draft') {
+    const invoice = { customer: 'Demo', issueDate: '2026-01-01', status }
+    const line = { product: 'Ürün', quantity: '2', unitPrice: '100', taxRate: '20' }
+    let receipt: unknown
+    selectMock.mockReset().mockImplementation(() => ({
+      from: () => ({
+        where: () => ({
+          for: async () => [invoice],
+          orderBy: () => Object.assign([line], {
+            limit: async () => receipt ? [{ value: receipt }] : [],
+          }),
+        }),
+      }),
+    }))
+    insertMock.mockImplementation(() => ({
+      values: async (row: { newValues: unknown }) => { receipt = row.newValues },
+    }))
+    return { invoice, line }
+  }
+
+  it('previews, sends once, reloads and cancels without changing the invoice', async () => {
+    const { invoice } = setup()
+    const preview = await (await request()).json()
+    expect(preview.data).toMatchObject({ subtotal: 200, tax: 40, total: 240, receipt: null })
+    const send = { action: 'send', revision: preview.data.revision }
+    const result = await (await request(send)).json()
+    expect(result.data.receipt.status).toBe('accepted')
+    expect((await request(send)).status).toBe(409)
+    const loaded = await (await request()).json()
+    expect(loaded.data).toEqual(result.data)
+    expect((await request({ ...send, revision: loaded.data.revision })).status).toBe(409)
+    const cancelled = await (await request({ action: 'cancel', revision: loaded.data.revision })).json()
+    expect(cancelled.data.receipt).toMatchObject({ status: 'cancelled', reference: result.data.receipt.reference })
+    expect(insertMock).toHaveBeenCalledTimes(2)
+    expect(invoice.status).toBe('draft')
+  })
+
+  it('rejects stale previews and invalid quantities', async () => {
+    const { line } = setup()
+    const { data } = await (await request()).json()
+    line.quantity = '3'
+    expect((await request({ action: 'send', revision: data.revision })).status).toBe(409)
+    line.quantity = '0'
+    expect((await request()).status).toBe(422)
+    expect(insertMock).not.toHaveBeenCalled()
+  })
+
+  it('blocks cancelled invoices and unknown commands', async () => {
+    setup('cancelled')
+    const { data } = await (await request()).json()
+    expect((await request({ action: 'send', revision: data.revision })).status).toBe(409)
+    expect((await request({ action: 'live', revision: data.revision })).status).toBe(400)
+    expect(insertMock).not.toHaveBeenCalled()
   })
 })

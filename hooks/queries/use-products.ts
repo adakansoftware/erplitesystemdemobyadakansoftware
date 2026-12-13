@@ -33,8 +33,8 @@ function mapProduct(item: unknown): Product {
 export function useProducts() {
   return useQuery({
     queryKey: ['products'],
-    queryFn: async () => {
-      const rows = await api.get<unknown[]>('/products')
+    queryFn: async ({ signal }) => {
+      const rows = await api.getAll<unknown>('/products', signal)
       return rows.map(mapProduct)
     },
     staleTime: 60_000,

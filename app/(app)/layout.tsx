@@ -42,11 +42,11 @@ export default function AppLayout({
   return (
     <SidebarProvider>
       <CrmSidebar />
-      <SidebarInset>
+      <SidebarInset className="min-w-0">
         <Suspense fallback={null}>
           <Topbar />
         </Suspense>
-        <main className="flex flex-1 flex-col gap-6 p-4 md:p-6">
+        <main className="mx-auto flex w-full max-w-[1500px] flex-1 flex-col gap-5 p-4 md:p-6 xl:p-8">
           {children}
         </main>
       </SidebarInset>

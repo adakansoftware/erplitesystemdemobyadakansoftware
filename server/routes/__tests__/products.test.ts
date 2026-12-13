@@ -85,7 +85,7 @@ beforeEach(() => {
     .mockImplementationOnce(() => ({
       from: () => ({
         where: () => ({
-          limit: () => ({
+          orderBy: () => ({ limit: () => ({
             offset: async () => [
               {
                 id: 'PRD-001',
@@ -105,7 +105,7 @@ beforeEach(() => {
                 updatedAt: new Date('2026-06-22'),
               },
             ],
-          }),
+          }) }),
         }),
       }),
     }))

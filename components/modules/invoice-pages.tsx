@@ -1,20 +1,23 @@
 'use client'
 
+import { useListFilter } from '@/hooks/use-list-filter'
+import { dueWindow, istanbulDate } from '@/lib/data/follow-up'
+import { useInvoices } from '@/hooks/queries/use-invoices'
+import { InvoiceEditor } from './invoice-editor'
+import { ArchiveTest } from './archive-test'
+import { ExcelExport } from './excel-actions'
 import Link from 'next/link'
-import { useParams, useRouter } from 'next/navigation'
-import { useEffect, useMemo, useState } from 'react'
+import { useParams } from 'next/navigation'
+import { useState } from 'react'
 import { toast } from 'sonner'
-import { Plus, Trash2 } from 'lucide-react'
+import { ArrowLeft, Printer, Plus } from 'lucide-react'
 import { PageHeader } from '@/components/shared/page-header'
 import {
-  DetailList,
-  MetricGrid,
   SectionCard,
 } from '@/components/shared/module-primitives'
+import { SearchInput } from '@/components/shared/search-input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
 import {
   Table,
   TableBody,
@@ -23,14 +26,13 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { Textarea } from '@/components/ui/textarea'
 import { useAppSettings } from '@/hooks/use-app-settings'
 import { useErpCollections } from '@/hooks/use-erp-store'
 import { invoiceStatusMeta, invoiceTotals } from '@/lib/data/invoices'
 import { formatCurrency, formatDate, formatNumber } from '@/lib/ui-meta'
 
 export function InvoicesPageClient() {
-  const { invoices } = useErpCollections()
+  const { data: invoices = [], isLoading, isError, refetch } = useInvoices()
   const paidTotal = invoices
     .filter((item) => item.status === 'paid')
     .reduce((sum, item) => sum + invoiceTotals(item.lines).total, 0)
@@ -38,391 +40,111 @@ export function InvoicesPageClient() {
     .filter((item) => ['sent', 'overdue'].includes(item.status))
     .reduce((sum, item) => sum + invoiceTotals(item.lines).total, 0)
 
+  const [query, setQuery] = useState('')
+  const [status, setStatus] = useListFilter('durum', [...Object.keys(invoiceStatusMeta), 'open', 'week'])
+  const isDue = dueWindow(istanbulDate())
+  const byDueDate = ['overdue', 'week', 'open'].includes(status)
+  const matches = invoices.filter((item) =>
+    (status === 'week' ? isDue(item) : status === 'open' ? ['sent', 'overdue'].includes(item.status) : !status || item.status === status) &&
+    [item.id, item.customer].some((text) => text.toLocaleLowerCase('tr').includes(query.trim().toLocaleLowerCase('tr')))
+  ).sort((a, b) => byDueDate ? a.dueDate.localeCompare(b.dueDate) : b.issueDate.localeCompare(a.issueDate))
+
+  if (isLoading) return <p role="status">Faturalar yükleniyor…</p>
+  if (isError) return <div role="alert">Faturalar yüklenemedi. <Button variant="outline" onClick={() => void refetch()}>Tekrar dene</Button></div>
+
   return (
     <>
-      <PageHeader
-        title="Faturalar"
-        description="Kesilen satis faturalarinin durumu, tahsilat ve vade takibi."
-      >
-        <Button render={<Link href="/faturalar/yeni">Yeni Fatura</Link>}>
-          <Plus data-icon="inline-start" />
-        </Button>
+      <PageHeader title="Faturalar">
+        <ExcelExport name="faturalar" sheets={() => [{
+          title:'Faturalar', headers:['Belge','Müşteri','Tarih','Vade','Durum','Ara toplam','KDV (₺)','Toplam'],
+          rows:matches.map(row => {
+            const sum = invoiceTotals(row.lines)
+            return [row.id,row.customer,row.issueDate,row.dueDate,invoiceStatusMeta[row.status].label,sum.subtotal,sum.tax,sum.total]
+          }),
+        }]} />
+        <Button size="lg" render={<Link href="/faturalar/yeni"><Plus />Yeni fatura</Link>} />
       </PageHeader>
-
-      <MetricGrid
-        items={[
-          { label: 'Toplam Fatura', value: formatNumber(invoices.length) },
-          {
-            label: 'Tahsil Edilen',
-            value: formatCurrency(paidTotal),
-            badge: 'Odendi',
-            badgeVariant: 'success',
-          },
-          {
-            label: 'Acik Alacak',
-            value: formatCurrency(receivableTotal),
-            badge: 'Bekliyor',
-            badgeVariant: 'warning',
-          },
-          {
-            label: 'Gecikmis',
-            value: formatNumber(
-              invoices.filter((item) => item.status === 'overdue').length,
-            ),
-            badge: 'Risk',
-            badgeVariant: 'destructive',
-          },
-        ]}
-      />
-
-      <SectionCard
-        title="Fatura Listesi"
-        description="Satis faturalarinin belge, vade ve tahsilat durumu"
-        contentClassName="px-0"
-      >
+      <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-4">
+        {[
+          ['Fatura sayısı', formatNumber(invoices.length)],
+          ['Tahsil edilen', formatCurrency(paidTotal)],
+          ['Açık alacak', formatCurrency(receivableTotal)],
+          ['Vadesi geçen', formatNumber(invoices.filter((item) => item.status === 'overdue').length)],
+        ].map(([label, value]) => (
+          <div key={label} className="bg-card p-4">
+            <dt className="text-xs text-muted-foreground">{label}</dt>
+            <dd className="mt-1 text-lg font-semibold tracking-tight tabular-nums [overflow-wrap:anywhere] md:text-xl">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <section className="overflow-hidden rounded-xl border bg-card">
+        <div className="flex flex-wrap items-center gap-3 p-4">
+          <SearchInput className="min-w-40 flex-1 sm:max-w-sm" placeholder="Müşteri veya fatura no ara" value={query} onChange={setQuery} inputClassName="h-9" />
+          <select aria-label="Fatura durumu" className="h-9 rounded-lg border bg-card px-2 text-sm" value={status} onChange={(event) => setStatus(event.target.value)}>
+            <option value="">Tüm durumlar</option>
+            <option value="open">Açık faturalar</option>
+            <option value="week">Vade · Önümüzdeki 7 gün</option>
+            {Object.entries(invoiceStatusMeta).map(([value, meta]) => <option key={value} value={value}>{meta.label}</option>)}
+          </select>
+          {(status || query) && <Button size="sm" variant="ghost" onClick={() => { setQuery(''); setStatus('') }}>Temizle</Button>}
+          <span className="ml-auto text-xs text-muted-foreground" role="status">
+            {matches.length} kayıt{(status || query) && ' · ' + formatCurrency(matches.reduce((sum, item) => sum + invoiceTotals(item.lines).total, 0))}
+          </span>
+        </div>
         <Table>
-          <TableHeader>
+          <TableHeader className="bg-muted/60">
             <TableRow>
-              <TableHead className="pl-6">Fatura</TableHead>
-              <TableHead>Musteri</TableHead>
-              <TableHead>Tarih</TableHead>
-              <TableHead>Vade</TableHead>
-              <TableHead className="text-right">Toplam</TableHead>
+              <TableHead className="pl-4">Müşteri</TableHead>
+              <TableHead className="hidden lg:table-cell">Tarih</TableHead>
+              <TableHead className="hidden sm:table-cell">Vade</TableHead>
               <TableHead>Durum</TableHead>
-              <TableHead className="pr-6 text-right">Detay</TableHead>
+              <TableHead className="pr-4 text-right">Toplam</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {invoices.map((invoice) => {
+            {matches.map((invoice) => {
               const meta = invoiceStatusMeta[invoice.status]
-              const totals = invoiceTotals(invoice.lines)
               return (
                 <TableRow key={invoice.id}>
-                  <TableCell className="pl-6 font-medium">{invoice.id}</TableCell>
-                  <TableCell>{invoice.customer}</TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {formatDate(invoice.issueDate)}
+                  <TableCell className="max-w-[34vw] py-3 pl-4">
+                    <Link href={'/faturalar/' + invoice.id} className="block font-medium hover:text-primary">
+                      <span className="block truncate">{invoice.customer}</span>
+                      <span className="block truncate text-xs font-normal text-muted-foreground">{invoice.id}</span>
+                      <span className="block text-xs font-normal text-muted-foreground sm:hidden">Vade {formatDate(invoice.dueDate)}</span>
+                    </Link>
+                    {invoice.relatedQuotation && <Link href={'/teklifler/' + invoice.relatedQuotation} className="text-xs text-primary">{invoice.relatedQuotation}</Link>}
                   </TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {formatDate(invoice.dueDate)}
-                  </TableCell>
-                  <TableCell className="text-right font-medium">
-                    {formatCurrency(totals.total)}
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex items-center gap-2">
-                      <Badge variant={meta.variant}>{meta.label}</Badge>
-                      {invoice.relatedQuotation ? (
-                        <Link
-                          href={`/teklifler/${invoice.relatedQuotation}`}
-                          className="text-xs text-muted-foreground hover:underline"
-                        >
-                          {invoice.relatedQuotation}
-                        </Link>
-                      ) : null}
-                    </div>
-                  </TableCell>
-                  <TableCell className="pr-6 text-right">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      render={<Link href={`/faturalar/${invoice.id}`}>Incele</Link>}
-                    />
+                  <TableCell className="hidden text-muted-foreground lg:table-cell">{formatDate(invoice.issueDate)}</TableCell>
+                  <TableCell className="hidden sm:table-cell">{formatDate(invoice.dueDate)}</TableCell>
+                  <TableCell><Badge variant={meta.variant}>{meta.label}</Badge></TableCell>
+                  <TableCell className="pr-4 text-right font-medium tabular-nums">
+                    <Link href={'/faturalar/' + invoice.id}>{formatCurrency(invoiceTotals(invoice.lines).total)}</Link>
                   </TableCell>
                 </TableRow>
               )
             })}
           </TableBody>
         </Table>
-      </SectionCard>
+        {!matches.length && <p className="p-8 text-center text-sm text-muted-foreground">{invoices.length ? 'Filtreye uygun fatura yok.' : 'Henüz fatura yok.'}</p>}
+      </section>
     </>
   )
 }
 
 export function NewInvoicePageClient() {
-  const router = useRouter()
-  const { createInvoice } = useErpCollections()
-  const [form, setForm] = useState({
-    customer: 'Kaya Muhendislik A.S.',
-    issueDate: '2024-04-19',
-    dueDate: '2024-05-19',
-    note:
-      '30 gun vade uygulanir. Kismi tahsilat icin banka havalesi tercih edilir.',
-  })
-  const [lines, setLines] = useState([
-    {
-      product: 'DeWalt DCD709 Akulu Darbeli Matkap',
-      quantity: '4',
-      unitPrice: '5190',
-      taxRate: '20',
-    },
-    {
-      product: 'DeWalt Elmas Testere Disk 230mm',
-      quantity: '15',
-      unitPrice: '459',
-      taxRate: '20',
-    },
-  ])
-
-  const totals = useMemo(() => {
-    return invoiceTotals(
-      lines
-        .filter((line) => line.product.trim())
-        .map((line) => ({
-          product: line.product,
-          quantity: Number(line.quantity || 0),
-          unitPrice: Number(line.unitPrice || 0),
-          taxRate: Number(line.taxRate || 0),
-        })),
-    )
-  }, [lines])
-
-  function updateField<K extends keyof typeof form>(key: K, value: string) {
-    setForm((current) => ({ ...current, [key]: value }))
-  }
-
-  function updateLine(
-    index: number,
-    key: keyof (typeof lines)[number],
-    value: string,
-  ) {
-    setLines((current) =>
-      current.map((line, lineIndex) =>
-        lineIndex === index ? { ...line, [key]: value } : line,
-      ),
-    )
-  }
-
-  function addLine() {
-    setLines((current) => [
-      ...current,
-      { product: '', quantity: '1', unitPrice: '0', taxRate: '20' },
-    ])
-  }
-
-  function removeLine(index: number) {
-    setLines((current) => current.filter((_, lineIndex) => lineIndex !== index))
-  }
-
-  async function handleSave() {
-    const payloadLines = lines
-      .filter((line) => line.product.trim())
-      .map((line) => ({
-        product: line.product,
-        quantity: Number(line.quantity || 0),
-        unitPrice: Number(line.unitPrice || 0),
-        taxRate: Number(line.taxRate || 0),
-      }))
-
-    if (!payloadLines.length) {
-      toast.error('En az bir fatura kalemi girin')
-      return
-    }
-
-    const nextInvoice = await createInvoice({
-      customer: form.customer,
-      issueDate: form.issueDate,
-      dueDate: form.dueDate,
-      note: form.note,
-      status: 'draft',
-      lines: payloadLines,
-    })
-
-    if (!nextInvoice) {
-      toast.error('Fatura olusturulamadi')
-      return
-    }
-
-    toast.success('Fatura olusturuldu')
-    router.push(`/faturalar/${nextInvoice.id}`)
-  }
-
-  return (
-    <>
-      <PageHeader
-        title="Yeni Fatura"
-        description="Musteri faturalari icin belge olusturma arayuzu."
-      >
-        <Button variant="outline" render={<Link href="/faturalar">Vazgec</Link>} />
-        <Button onClick={() => void handleSave()}>Faturayi Kaydet</Button>
-      </PageHeader>
-
-      <div className="grid gap-4 xl:grid-cols-3">
-        <SectionCard
-          title="Fatura Bilgileri"
-          description="Musteri, tarih ve vade alanlari"
-          contentClassName="space-y-4"
-        >
-          <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="invoice-customer">Musteri</FieldLabel>
-              <Input
-                id="invoice-customer"
-                value={form.customer}
-                onChange={(event) => updateField('customer', event.target.value)}
-              />
-            </Field>
-            <div className="grid gap-4 md:grid-cols-2">
-              <Field>
-                <FieldLabel htmlFor="invoice-date">Fatura Tarihi</FieldLabel>
-                <Input
-                  id="invoice-date"
-                  value={form.issueDate}
-                  onChange={(event) =>
-                    updateField('issueDate', event.target.value)
-                  }
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="invoice-due">Vade Tarihi</FieldLabel>
-                <Input
-                  id="invoice-due"
-                  value={form.dueDate}
-                  onChange={(event) =>
-                    updateField('dueDate', event.target.value)
-                  }
-                />
-              </Field>
-            </div>
-          </FieldGroup>
-        </SectionCard>
-
-        <SectionCard
-          title="Fatura Kalemleri"
-          description="Belgeye eklenecek urun ve hizmet satirlari"
-          contentClassName="space-y-4"
-        >
-          {lines.map((line, index) => (
-            <div key={`invoice-line-${index}`} className="space-y-3 rounded-lg border p-4">
-              <Input
-                value={line.product}
-                onChange={(event) =>
-                  updateLine(index, 'product', event.target.value)
-                }
-              />
-              <div className="grid gap-3 md:grid-cols-3">
-                <Input
-                  value={line.quantity}
-                  onChange={(event) =>
-                    updateLine(index, 'quantity', event.target.value)
-                  }
-                />
-                <Input
-                  value={line.unitPrice}
-                  onChange={(event) =>
-                    updateLine(index, 'unitPrice', event.target.value)
-                  }
-                />
-                <Input
-                  value={line.taxRate}
-                  onChange={(event) =>
-                    updateLine(index, 'taxRate', event.target.value)
-                  }
-                />
-              </div>
-              <div className="flex justify-end">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => removeLine(index)}
-                  disabled={lines.length === 1}
-                >
-                  <Trash2 className="h-4 w-4" />
-                </Button>
-              </div>
-            </div>
-          ))}
-          <Button type="button" variant="outline" onClick={addLine}>
-            <Plus data-icon="inline-start" />
-            Satir Ekle
-          </Button>
-        </SectionCard>
-
-        <SectionCard
-          title="Tahsilat Notu"
-          description="Odeme ve aciklama alani"
-          contentClassName="space-y-4"
-        >
-          <Field>
-            <FieldLabel htmlFor="invoice-note">Aciklama</FieldLabel>
-            <Textarea
-              id="invoice-note"
-              value={form.note}
-              onChange={(event) => updateField('note', event.target.value)}
-            />
-          </Field>
-          <div className="rounded-lg border p-4 text-sm">
-            <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">Ara Toplam</span>
-              <span className="font-medium">
-                {formatCurrency(totals.subtotal)}
-              </span>
-            </div>
-            <div className="mt-2 flex items-center justify-between">
-              <span className="text-muted-foreground">KDV</span>
-              <span className="font-medium">{formatCurrency(totals.tax)}</span>
-            </div>
-            <div className="mt-4 flex items-center justify-between border-t pt-4">
-              <span className="font-medium">Genel Toplam</span>
-              <span className="text-base font-semibold">
-                {formatCurrency(totals.total)}
-              </span>
-            </div>
-          </div>
-        </SectionCard>
-      </div>
-    </>
-  )
+  return <InvoiceEditor />
 }
 
 export function InvoiceDetailPageClient() {
   const params = useParams<{ id: string }>()
-  const { getInvoiceById, hydrated, updateInvoice, updateInvoiceStatus } = useErpCollections()
+  const { getInvoiceById, hydrated, updateInvoiceStatus } = useErpCollections()
   const { settings } = useAppSettings()
   const invoice = getInvoiceById(params.id)
   const [isEditing, setIsEditing] = useState(false)
-  const [form, setForm] = useState({
-    customer: '',
-    issueDate: '',
-    dueDate: '',
-    note: '',
-    line1Product: '',
-    line1Quantity: '0',
-    line1UnitPrice: '0',
-    line1TaxRate: '20',
-    line2Product: '',
-    line2Quantity: '0',
-    line2UnitPrice: '0',
-    line2TaxRate: '20',
-  })
-
-  useEffect(() => {
-    if (!invoice) {
-      return
-    }
-
-    setForm({
-      customer: invoice.customer,
-      issueDate: invoice.issueDate,
-      dueDate: invoice.dueDate,
-      note: invoice.note,
-      line1Product: invoice.lines[0]?.product ?? '',
-      line1Quantity: String(invoice.lines[0]?.quantity ?? 0),
-      line1UnitPrice: String(invoice.lines[0]?.unitPrice ?? 0),
-      line1TaxRate: String(invoice.lines[0]?.taxRate ?? 20),
-      line2Product: invoice.lines[1]?.product ?? '',
-      line2Quantity: String(invoice.lines[1]?.quantity ?? 0),
-      line2UnitPrice: String(invoice.lines[1]?.unitPrice ?? 0),
-      line2TaxRate: String(invoice.lines[1]?.taxRate ?? 20),
-    })
-  }, [invoice])
-
   if (hydrated && !invoice) {
     return (
       <SectionCard
-        title="Fatura Bulunamadi"
-        description="Istenen belge mevcut kayitlarda yer almiyor."
+        title="Fatura Bulunamadı"
       >
         <Button render={<Link href="/faturalar">Fatura listesine don</Link>} />
       </SectionCard>
@@ -437,87 +159,16 @@ export function InvoiceDetailPageClient() {
   const meta = invoiceStatusMeta[currentInvoice.status]
   const totals = invoiceTotals(currentInvoice.lines)
   const draftEditable = currentInvoice.status === 'draft'
-  const editTotals = invoiceTotals(
-    [
-      form.line1Product
-        ? {
-            product: form.line1Product,
-            quantity: Number(form.line1Quantity || 0),
-            unitPrice: Number(form.line1UnitPrice || 0),
-            taxRate: Number(form.line1TaxRate || 0),
-          }
-        : null,
-      form.line2Product
-        ? {
-            product: form.line2Product,
-            quantity: Number(form.line2Quantity || 0),
-            unitPrice: Number(form.line2UnitPrice || 0),
-            taxRate: Number(form.line2TaxRate || 0),
-          }
-        : null,
-    ].filter(Boolean) as Array<{
-      product: string
-      quantity: number
-      unitPrice: number
-      taxRate: number
-    }>,
-  )
-
-  function updateField<K extends keyof typeof form>(key: K, value: string) {
-    setForm((current) => ({ ...current, [key]: value }))
-  }
-
-  async function handleSave() {
-    const lines = [
-      form.line1Product
-        ? {
-            product: form.line1Product,
-            quantity: Number(form.line1Quantity || 0),
-            unitPrice: Number(form.line1UnitPrice || 0),
-            taxRate: Number(form.line1TaxRate || 0),
-          }
-        : null,
-      form.line2Product
-        ? {
-            product: form.line2Product,
-            quantity: Number(form.line2Quantity || 0),
-            unitPrice: Number(form.line2UnitPrice || 0),
-            taxRate: Number(form.line2TaxRate || 0),
-          }
-        : null,
-    ].filter(Boolean) as Array<{
-      product: string
-      quantity: number
-      unitPrice: number
-      taxRate: number
-    }>
-
-    if (!lines.length) {
-      toast.error('En az bir fatura kalemi girin')
-      return
-    }
-
-    const updated = await updateInvoice(currentInvoice.id, {
-      customer: form.customer,
-      issueDate: form.issueDate,
-      dueDate: form.dueDate,
-      note: form.note,
-      status: 'draft',
-      relatedQuotation: currentInvoice.relatedQuotation,
-      lines,
-    })
-
-    if (!updated) {
-      toast.error('Fatura guncellenemedi')
-      return
-    }
-
-    toast.success('Fatura guncellendi')
-    setIsEditing(false)
+  if (isEditing && draftEditable) {
+    return <InvoiceEditor key={invoice.id} invoice={invoice} close={() => setIsEditing(false)} />
   }
 
   async function handleStatusChange(status: typeof currentInvoice.status) {
-    const updated = await updateInvoiceStatus(currentInvoice.id, status)
+    const updated = await updateInvoiceStatus(currentInvoice.id, status).catch((error: Error) => {
+      toast.error(error.message)
+      return false
+    })
+    if (updated === false) return
 
     if (!updated) {
       toast.error('Fatura durumu guncellenemedi')
@@ -547,236 +198,82 @@ export function InvoiceDetailPageClient() {
           <div className="text-right">
             <p className="text-lg font-semibold">{invoice.id}</p>
             <p className="mt-1 text-sm text-muted-foreground">
-              Musteri: {invoice.customer}
+              Müşteri: {invoice.customer}
             </p>
           </div>
         </div>
       </div>
-      <PageHeader
-        title={currentInvoice.id}
-        description={`${currentInvoice.customer} icin duzenlenen faturanin detay ekrani.`}
-      >
-        <Button variant="outline" render={<Link href="/faturalar">Listeye Don</Link>} />
-        {draftEditable ? (
+      <Link href="/faturalar" className="flex w-fit items-center gap-2 text-sm text-muted-foreground hover:text-primary">
+        <ArrowLeft className="size-4" /> Faturalar
+      </Link>
+      <PageHeader title={currentInvoice.id}>
+        {draftEditable && (
           <Button variant="outline" onClick={() => setIsEditing((current) => !current)}>
-            {isEditing ? 'Duzenlemeyi Kapat' : 'Duzenle'}
+            {isEditing ? 'Vazgeç' : 'Düzenle'}
           </Button>
-        ) : null}
+        )}
+        {!isEditing && <>
+          <Button variant="outline" onClick={() => window.print()}><Printer /> Yazdır / PDF</Button>
+          <ArchiveTest key={currentInvoice.id} id={currentInvoice.id} />
+          <Button render={<Link href="/faturalar/yeni"><Plus />Yeni fatura</Link>} />
+        </>}
+      </PageHeader>
+        <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_17rem]">
+          <article className="min-w-0 rounded-xl border bg-card p-5 sm:p-7">
+            <div className="flex flex-wrap justify-between gap-5">
+              <div>
+                <p className="text-xs text-muted-foreground">Müşteri</p>
+                <h2 className="mt-1 text-lg font-semibold tracking-tight">{currentInvoice.customer}</h2>
+                {currentInvoice.relatedQuotation && <Link className="text-sm text-primary" href={'/teklifler/' + currentInvoice.relatedQuotation}>Teklif {currentInvoice.relatedQuotation}</Link>}
+              </div>
+              <div className="flex gap-5 text-sm">
+                <div><p className="mb-1 text-xs text-muted-foreground">Düzenleme</p>{formatDate(currentInvoice.issueDate)}</div>
+                <div><p className="mb-1 text-xs text-muted-foreground">Vade</p>{formatDate(currentInvoice.dueDate)}</div>
+              </div>
+            </div>
+            <div className="mt-7 flex justify-between border-b pb-2 text-xs font-medium text-muted-foreground">
+              <span>Ürün / Hizmet</span><span>KDV hariç tutar</span>
+            </div>
+            {currentInvoice.lines.map((line, index) => (
+              <div key={index} className="flex items-center justify-between gap-3 border-b py-4 text-sm">
+                <div>
+                  <p className="font-medium">{line.product}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">{line.quantity} × {formatCurrency(line.unitPrice)} · KDV %{line.taxRate}</p>
+                </div>
+                <span className="font-medium tabular-nums">{formatCurrency(line.quantity * line.unitPrice)}</span>
+              </div>
+            ))}
+            {currentInvoice.note && <p className="mt-7 border-l-2 border-primary/40 pl-3 text-sm text-muted-foreground">{currentInvoice.note}</p>}
+          </article>
+          <aside className="flex flex-col gap-4 rounded-xl border bg-card p-5 text-sm tabular-nums">
+            <div className="flex items-center justify-between font-medium">Fatura durumu <Badge variant={meta.variant}>{meta.label}</Badge></div>
+            <p className="flex justify-between text-muted-foreground">Ara toplam <span>{formatCurrency(totals.subtotal)}</span></p>
+            <p className="flex justify-between text-muted-foreground">KDV <span>{formatCurrency(totals.tax)}</span></p>
+            <div className="border-t pt-4">
+              <p className="text-xs text-muted-foreground">Genel toplam</p>
+              <p className="mt-1 text-2xl font-semibold tracking-tight">{formatCurrency(totals.total)}</p>
+            </div>
         {currentInvoice.status === 'draft' ? (
           <Button
-            variant="outline"
+            variant="default"
             onClick={() => void handleStatusChange('sent')}
           >
-            Gonderildi Olarak Isaretle
+            Gönderildi olarak işaretle
           </Button>
         ) : null}
         {(currentInvoice.status === 'sent' || currentInvoice.status === 'overdue') ? (
-          <Button onClick={() => void handleStatusChange('paid')}>Tahsil Edildi</Button>
+          <Button onClick={() => void handleStatusChange('paid')}>Tahsil edildi</Button>
         ) : null}
         {currentInvoice.status !== 'paid' && currentInvoice.status !== 'cancelled' ? (
           <Button
-            variant="outline"
+            variant="ghost" className="text-destructive"
             onClick={() => void handleStatusChange('cancelled')}
           >
-            Iptal Et
+            Faturayı iptal et
           </Button>
         ) : null}
-        <Button variant="outline" onClick={() => window.print()}>
-          Yazdir / PDF
-        </Button>
-        <Button render={<Link href="/faturalar/yeni">Yeni Belge</Link>} />
-      </PageHeader>
-
-      <MetricGrid
-        items={[
-          { label: 'Musteri', value: currentInvoice.customer },
-          {
-            label: 'Durum',
-            value: meta.label,
-            badge: 'Fatura',
-            badgeVariant: meta.variant,
-          },
-          { label: 'Vade Tarihi', value: formatDate(currentInvoice.dueDate) },
-          { label: 'Toplam', value: formatCurrency(totals.total) },
-        ]}
-      />
-
-      {isEditing ? (
-        <div className="grid gap-4 xl:grid-cols-3">
-          <SectionCard
-            title="Fatura Bilgileri"
-            description="Taslak belgeyi guncelleyin"
-            contentClassName="space-y-4"
-          >
-            <FieldGroup>
-              <Field>
-                <FieldLabel htmlFor="edit-invoice-customer">Musteri</FieldLabel>
-                <Input
-                  id="edit-invoice-customer"
-                  value={form.customer}
-                  onChange={(event) => updateField('customer', event.target.value)}
-                />
-              </Field>
-              <div className="grid gap-4 md:grid-cols-2">
-                <Input
-                  value={form.issueDate}
-                  onChange={(event) => updateField('issueDate', event.target.value)}
-                />
-                <Input
-                  value={form.dueDate}
-                  onChange={(event) => updateField('dueDate', event.target.value)}
-                />
-              </div>
-            </FieldGroup>
-          </SectionCard>
-
-          <SectionCard
-            title="Kalemler"
-            description="Urun ve fiyat satirlari"
-            contentClassName="space-y-4"
-          >
-            {[
-              ['line1Product', 'line1Quantity', 'line1UnitPrice', 'line1TaxRate'],
-              ['line2Product', 'line2Quantity', 'line2UnitPrice', 'line2TaxRate'],
-            ].map(([productKey, quantityKey, priceKey, taxKey]) => (
-              <div key={productKey} className="space-y-3 rounded-lg border p-4">
-                <Input
-                  value={form[productKey as keyof typeof form]}
-                  onChange={(event) =>
-                    updateField(productKey as keyof typeof form, event.target.value)
-                  }
-                />
-                <div className="grid gap-3 md:grid-cols-3">
-                  <Input
-                    value={form[quantityKey as keyof typeof form]}
-                    onChange={(event) =>
-                      updateField(quantityKey as keyof typeof form, event.target.value)
-                    }
-                  />
-                  <Input
-                    value={form[priceKey as keyof typeof form]}
-                    onChange={(event) =>
-                      updateField(priceKey as keyof typeof form, event.target.value)
-                    }
-                  />
-                  <Input
-                    value={form[taxKey as keyof typeof form]}
-                    onChange={(event) =>
-                      updateField(taxKey as keyof typeof form, event.target.value)
-                    }
-                  />
-                </div>
-              </div>
-            ))}
-          </SectionCard>
-
-          <SectionCard
-            title="Aciklama ve Ozet"
-            description="Belge notu ve toplamlar"
-            contentClassName="space-y-4"
-          >
-            <Textarea
-              value={form.note}
-              onChange={(event) => updateField('note', event.target.value)}
-            />
-            <div className="rounded-lg border p-4 text-sm">
-              <div className="flex items-center justify-between">
-                <span className="text-muted-foreground">Ara Toplam</span>
-                <span className="font-medium">{formatCurrency(editTotals.subtotal)}</span>
-              </div>
-              <div className="mt-2 flex items-center justify-between">
-                <span className="text-muted-foreground">KDV</span>
-                <span className="font-medium">{formatCurrency(editTotals.tax)}</span>
-              </div>
-              <div className="mt-4 flex items-center justify-between border-t pt-4">
-                <span className="font-medium">Genel Toplam</span>
-                <span className="text-base font-semibold">{formatCurrency(editTotals.total)}</span>
-              </div>
-            </div>
-            <div className="flex justify-end">
-              <Button onClick={() => void handleSave()}>Taslagi Guncelle</Button>
-            </div>
-          </SectionCard>
+          </aside>
         </div>
-      ) : (
-      <div className="grid gap-4 xl:grid-cols-3">
-        <SectionCard
-          title="Belge Ozeti"
-          description="Faturaya ait ust bilgiler"
-          contentClassName="space-y-4"
-        >
-          <DetailList
-            items={[
-              { label: 'Fatura No', value: currentInvoice.id },
-              { label: 'Musteri', value: currentInvoice.customer },
-              { label: 'Duzenleme Tarihi', value: formatDate(currentInvoice.issueDate) },
-              { label: 'Vade Tarihi', value: formatDate(currentInvoice.dueDate) },
-              {
-                label: 'Kaynak Teklif',
-                value: currentInvoice.relatedQuotation ? (
-                  <Link
-                    href={`/teklifler/${currentInvoice.relatedQuotation}`}
-                    className="hover:underline"
-                  >
-                    {currentInvoice.relatedQuotation}
-                  </Link>
-                ) : (
-                  'Bagimsiz belge'
-                ),
-              },
-            ]}
-          />
-          <div className="rounded-lg border p-4">
-            <p className="text-xs text-muted-foreground">Aciklama</p>
-            <p className="mt-2 text-sm">{currentInvoice.note || 'Aciklama girilmedi.'}</p>
-          </div>
-        </SectionCard>
-
-        <SectionCard
-          title="Kalemler"
-          description="Fatura satirlari"
-          contentClassName="space-y-3 xl:col-span-2"
-        >
-          {currentInvoice.lines.map((line) => (
-            <div
-              key={`${currentInvoice.id}-${line.product}`}
-              className="rounded-lg border p-4"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-sm font-medium">{line.product}</p>
-                  <p className="text-xs text-muted-foreground">
-                    {line.quantity} x {formatCurrency(line.unitPrice)} - %
-                    {line.taxRate} KDV
-                  </p>
-                </div>
-                <Badge variant="outline">
-                  {formatCurrency(
-                    line.quantity * line.unitPrice * (1 + line.taxRate / 100),
-                  )}
-                </Badge>
-              </div>
-            </div>
-          ))}
-          <div className="grid gap-3 md:grid-cols-3">
-            <div className="rounded-lg border p-3 text-sm">
-              <p className="text-muted-foreground">Ara Toplam</p>
-              <p className="mt-1 font-medium">
-                {formatCurrency(totals.subtotal)}
-              </p>
-            </div>
-            <div className="rounded-lg border p-3 text-sm">
-              <p className="text-muted-foreground">KDV</p>
-              <p className="mt-1 font-medium">{formatCurrency(totals.tax)}</p>
-            </div>
-            <div className="rounded-lg border p-3 text-sm">
-              <p className="text-muted-foreground">Genel Toplam</p>
-              <p className="mt-1 font-medium">{formatCurrency(totals.total)}</p>
-            </div>
-          </div>
-        </SectionCard>
-      </div>
-      )}
     </>
   )
 }

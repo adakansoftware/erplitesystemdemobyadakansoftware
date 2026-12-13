@@ -1,6 +1,6 @@
 const BASE = '/api'
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, onPages?: (pages: number) => void): Promise<T> {
   const headers = new Headers(init?.headers)
   const hasBody = init?.body !== undefined && init?.body !== null
 
@@ -28,11 +28,23 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     return undefined as T
   }
 
-  const body = (await res.json()) as { data: T }
+  const body = (await res.json()) as { data: T; meta?: { pages?: number } }
+  if (body.meta?.pages !== undefined) onPages?.(body.meta.pages)
   return body.data
 }
 
 export const api = {
+  async getAll<T>(path: string, signal?: AbortSignal) {
+    let pages = 1
+    const items: T[] = []
+    for (let page = 1; page <= pages; page++) {
+      const rows = await request<T[]>(path + '?limit=100&page=' + page, { signal }, (count) => {
+        if (page === 1) pages = count
+      })
+      items.push(...rows)
+    }
+    return items
+  },
   get: <T>(path: string) => request<T>(path),
   post: <T>(path: string, body: unknown) =>
     request<T>(path, { method: 'POST', body: JSON.stringify(body) }),
