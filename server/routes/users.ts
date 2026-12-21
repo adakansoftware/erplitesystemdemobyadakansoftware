@@ -1,23 +1,25 @@
-import { Hono } from 'hono'
-import { and, eq, sql } from 'drizzle-orm'
+import { Hono, type Context } from 'hono'
+import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../db/client'
-import { users } from '../db/schema'
-import { hashPassword } from '../lib/auth'
+import { users, refreshTokens } from '../db/schema'
+import { audit } from '../lib/audit'
+import { clientAddress } from '../lib/request'
+import { accountRoles, hashPassword } from '../lib/auth'
 import { created, fail, ok } from '../lib/http'
 import { requireRole } from '../middleware/auth'
 import { validate } from '../middleware/validate'
 
 const createUserSchema = z.object({
-  name: z.string().min(2),
-  email: z.string().email(),
-  password: z.string().min(6),
-  role: z.enum(['admin', 'manager', 'sales']),
+  name: z.string().trim().min(2).max(255),
+  email: z.string().email().max(255),
+  password: z.string().min(12).max(256),
+  role: z.enum(accountRoles),
 })
 
 const updateUserSchema = z.object({
-  name: z.string().min(2).optional(),
-  role: z.enum(['admin', 'manager', 'sales']).optional(),
+  name: z.string().trim().min(2).max(255).optional(),
+  role: z.enum(accountRoles).optional(),
   active: z.boolean().optional(),
 })
 
@@ -56,22 +58,10 @@ usersRoutes.get('/', async (c) => {
   return ok(c, items, { total, page, limit, pages: Math.ceil(total / limit) })
 })
 
-usersRoutes.post('/', validate(createUserSchema), async (c) => {
+usersRoutes.post('/', validate(createUserSchema, ['password']), async (c) => {
   const body = c.get('validatedBody') as z.infer<typeof createUserSchema>
   const tenantId = c.get('tenantId')
-  const [existing] = await db
-    .select()
-    .from(users)
-    .where(
-      and(
-        eq(users.email, body.email),
-        ...(tenantId ? [eq(users.tenantId, tenantId)] : []),
-      ),
-    )
-  if (existing) {
-    return fail(c, 409, 'User already exists')
-  }
-
+  if (!tenantId) return fail(c, 403, 'Tenant scope required')
   const [createdUser] = await db
     .insert(users)
     .values({
@@ -82,6 +72,7 @@ usersRoutes.post('/', validate(createUserSchema), async (c) => {
       role: body.role,
       active: true,
     })
+    .onConflictDoNothing()
     .returning({
       id: users.id,
       name: users.name,
@@ -92,66 +83,55 @@ usersRoutes.post('/', validate(createUserSchema), async (c) => {
       updatedAt: users.updatedAt,
     })
 
+  if (!createdUser) return fail(c, 409, 'User already exists')
+  await audit({ ip: clientAddress(c), userId: c.get('user')?.id, action: 'create', entity: 'user', entityId: createdUser.id,
+    newValues: { role: createdUser.role, active: createdUser.active } })
   return created(c, createdUser)
 })
 
-usersRoutes.put('/:id', validate(updateUserSchema), async (c) => {
-  const id = c.req.param('id')
-  const body = c.get('validatedBody') as z.infer<typeof updateUserSchema>
+async function changeUser(c: Context, body: z.infer<typeof updateUserSchema>) {
+  const id = c.req.param('id')?.toLowerCase()
+  const actorId = c.get('user')?.id
   const tenantId = c.get('tenantId')
-
-  const [updatedUser] = await db
-    .update(users)
-    .set({ ...body, updatedAt: new Date() })
-    .where(
-      and(
-        eq(users.id, id),
-        ...(tenantId ? [eq(users.tenantId, tenantId)] : []),
-      ),
-    )
-    .returning({
-      id: users.id,
-      name: users.name,
-      email: users.email,
-      role: users.role,
-      active: users.active,
-      createdAt: users.createdAt,
-      updatedAt: users.updatedAt,
-    })
-
-  if (!updatedUser) {
-    return fail(c, 404, 'User not found')
+  if (!tenantId || !actorId) return fail(c, 403, 'Forbidden')
+  if (!id || !z.uuid().safeParse(id).success) return fail(c, 400, 'Invalid user ID')
+  if (id === actorId && (body.active === false || (body.role && body.role !== 'admin'))) {
+    return fail(c, 409, 'Kendi yönetici yetkinizi kaldıramaz veya hesabınızı kapatamazsınız.')
   }
 
-  return ok(c, updatedUser)
-})
+  const result = await db.transaction(async tx => {
+    // Lock in stable order so two administrators cannot deactivate each other concurrently.
+    const locked = await tx.select({ id: users.id, active: users.active, role: users.role }).from(users)
+      .where(and(eq(users.tenantId, tenantId), inArray(users.id, [actorId, id])))
+      .orderBy(asc(users.id)).for('update')
+    if (!locked.some(row => row.id === actorId && row.active && row.role === 'admin')) {
+      return { code: 403 as const, error: 'Forbidden' }
+    }
+    const previous = locked.find(row => row.id === id)
+    if (!previous) return { code: 404 as const, error: 'User not found' }
+    const [row] = await tx.update(users).set({ ...body, updatedAt: new Date() })
+      .where(and(eq(users.id, id), eq(users.tenantId, tenantId)))
+      .returning({
+        id: users.id,
+        name: users.name,
+        email: users.email,
+        role: users.role,
+        active: users.active,
+        createdAt: users.createdAt,
+        updatedAt: users.updatedAt,
+      })
+    if (previous.role !== row.role || previous.active !== row.active) {
+      await tx.update(refreshTokens).set({ revoked: true }).where(eq(refreshTokens.userId, row.id))
+    }
+    return { row, previous }
+  })
+  if (result.code) return fail(c, result.code, result.error)
+  await audit({ ip: clientAddress(c), userId: actorId, action: 'update', entity: 'user', entityId: id,
+    oldValues: result.previous, newValues: { role: result.row.role, active: result.row.active } })
+  return ok(c, result.row)
+}
 
-usersRoutes.delete('/:id', async (c) => {
-  const id = c.req.param('id')
-  const tenantId = c.get('tenantId')
+usersRoutes.put('/:id', validate(updateUserSchema), c =>
+  changeUser(c, c.get('validatedBody') as z.infer<typeof updateUserSchema>))
 
-  const [updatedUser] = await db
-    .update(users)
-    .set({ active: false, updatedAt: new Date() })
-    .where(
-      and(
-        eq(users.id, id),
-        ...(tenantId ? [eq(users.tenantId, tenantId)] : []),
-      ),
-    )
-    .returning({
-      id: users.id,
-      name: users.name,
-      email: users.email,
-      role: users.role,
-      active: users.active,
-      createdAt: users.createdAt,
-      updatedAt: users.updatedAt,
-    })
-
-  if (!updatedUser) {
-    return fail(c, 404, 'User not found')
-  }
-
-  return ok(c, updatedUser)
-})
+usersRoutes.delete('/:id', c => changeUser(c, { active: false }))

@@ -12,7 +12,7 @@ export async function audit(params: {
   ip?: string
   userAgent?: string
 }) {
-  db.insert(auditLogs)
+  await db.insert(auditLogs)
     .values({
       userId: params.userId,
       action: params.action,
@@ -21,7 +21,7 @@ export async function audit(params: {
       oldValues: params.oldValues,
       newValues: params.newValues,
       ip: params.ip,
-      userAgent: params.userAgent,
+      userAgent: params.userAgent?.slice(0, 500),
     })
-    .catch((error) => logger.error('Audit insert failed', error))
+    .catch(() => logger.error('Audit insert failed', params.entity, params.action))
 }

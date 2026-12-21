@@ -2,31 +2,34 @@ import { Hono } from 'hono'
 import { and, desc, eq, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../db/client'
-import { currentAccounts, financeAccounts, transactions } from '../db/schema'
+import { requireActiveAccount } from '../lib/account'
+import { financeAccounts, transactions } from '../db/schema'
 import { audit } from '../lib/audit'
+import { clientAddress } from '../lib/request'
 import { cached, invalidate, tenantCacheKey, tenantCachePattern } from '../lib/cache'
 import { insertWithGeneratedId, nextSequenceId, nextTransactionId } from '../lib/ids'
 import { created, fail, ok } from '../lib/http'
+import { price } from '../lib/inventory'
 import { toNumber } from '../lib/serializers'
 import { requireRole } from '../middleware/auth'
 import { validate } from '../middleware/validate'
 
 const financeAccountSchema = z.object({
-  name: z.string().min(2),
+  name: z.string().trim().min(2).max(255),
   type: z.enum(['cash', 'bank']),
-  bankName: z.string().optional().nullable(),
-  iban: z.string().optional().nullable(),
-  currency: z.string().default('TRY'),
+  bankName: z.string().trim().max(100).optional().nullable(),
+  iban: z.string().trim().max(34).optional().nullable(),
+  currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/).default('TRY'),
 })
 
 const transactionSchema = z.object({
-  date: z.string(),
-  description: z.string().min(2),
-  category: z.string().optional().nullable(),
-  financeAccountId: z.string(),
+  date: z.iso.date(),
+  description: z.string().trim().min(2).max(500),
+  category: z.string().trim().max(100).optional().nullable(),
+  financeAccountId: z.string().min(1).max(20),
   type: z.enum(['income', 'expense']),
-  amount: z.coerce.number().positive(),
-  currentAccountId: z.string().optional().nullable(),
+  amount: price.refine(amount => amount > 0),
+  currentAccountId: z.string().min(1).max(20).optional().nullable(),
 })
 
 export const financeRoutes = new Hono()
@@ -53,7 +56,7 @@ financeRoutes.get('/accounts', async (c) => {
   return ok(c, result)
 })
 
-financeRoutes.post('/accounts', validate(financeAccountSchema), async (c) => {
+financeRoutes.post('/accounts', requireRole('admin', 'manager'), validate(financeAccountSchema), async (c) => {
   const body = c.get('validatedBody') as z.infer<typeof financeAccountSchema>
   const tenantId = c.get('tenantId')
   let insertedRow: typeof financeAccounts.$inferSelect | undefined
@@ -127,33 +130,15 @@ financeRoutes.get('/transactions', async (c) => {
   )
 })
 
-financeRoutes.post(
-  '/transactions',
-  requireRole('admin', 'manager'),
-  validate(transactionSchema),
-  async (c) => {
+financeRoutes.post('/transactions', requireRole('admin', 'manager'), validate(transactionSchema), async (c) => {
   const body = c.get('validatedBody') as z.infer<typeof transactionSchema>
   const tenantId = c.get('tenantId')
-  if (tenantId) {
-    const [financeAccount] = await db
-      .select({ id: financeAccounts.id })
-      .from(financeAccounts)
-      .where(and(eq(financeAccounts.id, body.financeAccountId), eq(financeAccounts.tenantId, tenantId)))
+  if (!tenantId) return fail(c, 403, 'Tenant scope required')
+  const [financeAccount] = await db.select({ id: financeAccounts.id }).from(financeAccounts).where(and(
+    eq(financeAccounts.id, body.financeAccountId), eq(financeAccounts.tenantId, tenantId), eq(financeAccounts.active, true),
+  ))
 
-    if (!financeAccount) {
-      return fail(c, 404, 'Finance account not found')
-    }
-  }
-  if (tenantId && body.currentAccountId) {
-    const [account] = await db
-      .select({ id: currentAccounts.id })
-      .from(currentAccounts)
-      .where(and(eq(currentAccounts.id, body.currentAccountId), eq(currentAccounts.tenantId, tenantId)))
-
-    if (!account) {
-      return fail(c, 404, 'Current account not found')
-    }
-  }
+  if (!financeAccount) return fail(c, 404, 'Finance account not found')
   const buildValues = (id: string) => ({
     id,
     date: body.date,
@@ -176,10 +161,11 @@ financeRoutes.post(
           (item) => item.id,
         ),
     (ids) => nextTransactionId(ids, tenantId),
-    async (nextId) => {
-      const [row] = await db.insert(transactions).values(buildValues(nextId)).returning()
+    nextId => db.transaction(async tx => {
+      await requireActiveAccount(tx, tenantId, body.currentAccountId)
+      const [row] = await tx.insert(transactions).values(buildValues(nextId)).returning()
       insertedRow = row
-    },
+    }),
   )
   await invalidate(tenantCachePattern('reports:cashflow', tenantId))
   await audit({
@@ -188,7 +174,7 @@ financeRoutes.post(
     entity: 'transaction',
     entityId: id,
     newValues: body,
-    ip: c.req.header('x-forwarded-for'),
+    ip: clientAddress(c),
     userAgent: c.req.header('user-agent'),
   })
   await invalidate(tenantCachePattern('finance:summary', tenantId))
@@ -198,14 +184,23 @@ financeRoutes.post(
 financeRoutes.delete('/transactions/:id', requireRole('admin'), async (c) => {
   const id = c.req.param('id')
   const tenantId = c.get('tenantId')
-  await db
-    .delete(transactions)
-    .where(
-      and(
-        eq(transactions.id, id),
-        ...(tenantId ? [eq(transactions.tenantId, tenantId)] : []),
-      ),
-    )
+  if (!tenantId) return fail(c, 403, 'Tenant scope required')
+  const scope = and(eq(transactions.id, id), eq(transactions.tenantId, tenantId))
+  const result = await db.transaction(async tx => {
+    const [transaction] = await tx.select().from(transactions).where(scope).for('update')
+    if (!transaction) return { code: 404 as const, error: 'Transaction not found' }
+    if (transaction.relatedDocType != null || transaction.relatedDocId != null) {
+      return { code: 409 as const, error: 'Belgeye bağlı tahsilat doğrudan silinemez.' }
+    }
+    await requireActiveAccount(tx, tenantId, transaction.currentAccountId)
+    await tx.delete(transactions).where(scope)
+    return { removed: transaction }
+  })
+  if (result.code) return fail(c, result.code, result.error)
+  await audit({
+    userId: c.get('user')?.id, action: 'delete', entity: 'transaction', entityId: id,
+    oldValues: result.removed, ip: clientAddress(c), userAgent: c.req.header('user-agent'),
+  })
   await invalidate(tenantCachePattern('reports:cashflow', tenantId))
   await invalidate(tenantCachePattern('finance:summary', tenantId))
   return ok(c, { id })

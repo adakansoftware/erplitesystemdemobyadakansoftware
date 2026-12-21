@@ -10,7 +10,7 @@ const dbMock = {
   select: selectMock,
   insert: insertMock,
   update: updateMock,
-  delete: vi.fn(),
+  delete: vi.fn(() => ({ where: async () => undefined })),
   transaction: transactionMock,
 }
 
@@ -83,7 +83,7 @@ describe('POST /api/quotations/:id/convert-to-invoice', () => {
     selectMock
       .mockImplementationOnce(() => ({
         from: () => ({
-          where: async () => [
+          where: () => ({ for: async () => [
             {
               id: 'TKL-001',
               tenantId: 'ten-1',
@@ -94,12 +94,12 @@ describe('POST /api/quotations/:id/convert-to-invoice', () => {
               note: 'test',
               status: 'sent',
             },
-          ],
+          ] }),
         }),
       }))
       .mockImplementationOnce(() => ({
         from: () => ({
-          where: async () => [
+          where: () => ({ orderBy: async () => [
             {
               quotationId: 'TKL-001',
               productId: null,
@@ -109,7 +109,7 @@ describe('POST /api/quotations/:id/convert-to-invoice', () => {
               taxRate: '20',
               lineOrder: 0,
             },
-          ],
+          ] }),
         }),
       }))
       .mockImplementation(() => ({
@@ -137,7 +137,7 @@ describe('POST /api/quotations/:id/convert-to-invoice', () => {
   it('returns 404 for a missing quotation', async () => {
     selectMock.mockImplementation(() => ({
       from: () => ({
-        where: async () => [],
+        where: () => ({ for: async () => [] }),
       }),
     }))
 
@@ -150,6 +150,7 @@ describe('POST /api/quotations/:id/convert-to-invoice', () => {
     )
 
     expect(response.status).toBe(404)
-    expect(transactionMock).not.toHaveBeenCalled()
+    expect(transactionMock).toHaveBeenCalledTimes(1)
+    expect(insertMock).not.toHaveBeenCalled()
   })
 })

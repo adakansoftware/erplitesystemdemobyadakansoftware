@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react'
+'use client'
+
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api/client'
 import { useAuth } from '@/hooks/use-auth'
 
@@ -16,102 +18,69 @@ export type AppSettings = {
   dailySummaryEmail: boolean
 }
 
-const LEGACY_STORAGE_KEY = 'erp-lite-app-settings-ui'
+type AlertPreferences = Pick<AppSettings, 'lowStockAlerts' | 'overdueInvoiceAlerts' | 'dailySummaryEmail'>
+type CompanySettings = Partial<Omit<AppSettings, keyof AlertPreferences | 'companyName' | 'companyAddress'>> & {
+  name?: string
+  address?: string
+}
 
 const defaultSettings: AppSettings = {
-  companyName: 'Adakan Endustriyel Cozumler Ltd. Sti.',
-  companyAddress: 'Ikitelli OSB Mah. Demirciler Cad. No:18 Basaksehir / Istanbul',
-  taxOffice: 'Ikitelli',
-  taxNumber: '1234567890',
-  phone: '0212 555 00 55',
-  email: 'info@adakan.com.tr',
-  website: 'www.adakan.com.tr',
-  logoUrl: 'https://dummyimage.com/160x48/e9eef8/1f3b63&text=Adakan+ERP',
+  companyName: '',
+  companyAddress: '',
+  taxOffice: '',
+  taxNumber: '',
+  phone: '',
+  email: '',
+  website: '',
+  logoUrl: '',
   lowStockAlerts: true,
   overdueInvoiceAlerts: true,
   dailySummaryEmail: false,
 }
 
+function readPreferences(key: string): Partial<AlertPreferences> {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(key) ?? '{}')
+    const result: Partial<AlertPreferences> = {}
+    for (const field of ['lowStockAlerts', 'overdueInvoiceAlerts', 'dailySummaryEmail'] as const) {
+      if (typeof saved?.[field] === 'boolean') result[field] = saved[field]
+    }
+    return result
+  } catch {
+    return {}
+  }
+}
+
 export function useAppSettings() {
   const { currentUser, isReady: authReady } = useAuth()
-  const [settings, setSettings] = useState<AppSettings>(defaultSettings)
-  const [isReady, setIsReady] = useState(false)
-  const storageKey = currentUser?.tenantId
-    ? `${LEGACY_STORAGE_KEY}:${currentUser.tenantId}`
-    : `${LEGACY_STORAGE_KEY}:guest`
-
-  useEffect(() => {
-    let cancelled = false
-
-    async function load() {
-      let uiSettings: Partial<AppSettings> = {}
-
-      if (typeof window !== 'undefined') {
-        try {
-          const rawValue = window.localStorage.getItem(storageKey)
-          if (rawValue) {
-            uiSettings = JSON.parse(rawValue) as Partial<AppSettings>
-          } else {
-            const legacyValue = window.localStorage.getItem(LEGACY_STORAGE_KEY)
-            if (legacyValue) {
-              uiSettings = JSON.parse(legacyValue) as Partial<AppSettings>
-              window.localStorage.setItem(storageKey, legacyValue)
-            }
-          }
-        } catch {
-          uiSettings = {}
-        }
+  const queryClient = useQueryClient()
+  const queryKey = ['settings', currentUser?.tenantId, currentUser?.id] as const
+  const storageKey = currentUser
+    ? `erp-lite-app-settings-ui:${currentUser.tenantId}:${currentUser.id}`
+    : null
+  const query = useQuery({
+    queryKey,
+    enabled: authReady && Boolean(storageKey),
+    queryFn: async ({ signal }): Promise<AppSettings> => {
+      if (!storageKey) return defaultSettings
+      const remote = await api.get<CompanySettings | null>('/settings', signal)
+      return {
+        ...defaultSettings,
+        ...readPreferences(storageKey),
+        companyName: remote?.name ?? '',
+        companyAddress: remote?.address ?? '',
+        taxOffice: remote?.taxOffice ?? '',
+        taxNumber: remote?.taxNumber ?? '',
+        phone: remote?.phone ?? '',
+        email: remote?.email ?? '',
+        website: remote?.website ?? '',
+        logoUrl: remote?.logoUrl ?? '',
       }
-
-      try {
-        const remote = await api.get<any>('/settings')
-        if (cancelled) {
-          return
-        }
-
-        setSettings({
-          ...defaultSettings,
-          ...uiSettings,
-          companyName: remote?.name ?? defaultSettings.companyName,
-          companyAddress: remote?.address ?? defaultSettings.companyAddress,
-          taxOffice: remote?.taxOffice ?? defaultSettings.taxOffice,
-          taxNumber: remote?.taxNumber ?? defaultSettings.taxNumber,
-          phone: remote?.phone ?? defaultSettings.phone,
-          email: remote?.email ?? defaultSettings.email,
-          website: remote?.website ?? defaultSettings.website,
-          logoUrl: remote?.logoUrl ?? defaultSettings.logoUrl,
-        })
-      } catch {
-        if (!cancelled) {
-          setSettings({ ...defaultSettings, ...uiSettings })
-        }
-      } finally {
-        if (!cancelled) {
-          setIsReady(true)
-        }
-      }
-    }
-
-    void load()
-
-    return () => {
-      cancelled = true
-    }
-  }, [storageKey, authReady])
+    },
+  })
 
   const updateSettings = async (nextSettings: AppSettings) => {
-    setSettings(nextSettings)
-
-    const uiSettings = {
-      lowStockAlerts: nextSettings.lowStockAlerts,
-      overdueInvoiceAlerts: nextSettings.overdueInvoiceAlerts,
-      dailySummaryEmail: nextSettings.dailySummaryEmail,
-    }
-
-    if (typeof window !== 'undefined') {
-      window.localStorage.setItem(storageKey, JSON.stringify(uiSettings))
-    }
-
+    if (!storageKey || !authReady) throw new Error('Oturum bulunamadı.')
     await api.put('/settings', {
       name: nextSettings.companyName,
       address: nextSettings.companyAddress,
@@ -123,11 +92,22 @@ export function useAppSettings() {
       logoUrl: nextSettings.logoUrl,
       currency: 'TRY',
     })
+    queryClient.setQueryData(queryKey, nextSettings)
+    const preferences: AlertPreferences = {
+      lowStockAlerts: nextSettings.lowStockAlerts,
+      overdueInvoiceAlerts: nextSettings.overdueInvoiceAlerts,
+      dailySummaryEmail: nextSettings.dailySummaryEmail,
+    }
+    try {
+      window.localStorage.setItem(storageKey, JSON.stringify(preferences))
+    } catch {
+      // Company settings were already saved on the server.
+    }
   }
 
   return {
-    settings,
-    isReady: isReady && authReady,
+    settings: query.data ?? defaultSettings,
+    isReady: query.isSuccess && authReady,
     updateSettings,
   }
 }

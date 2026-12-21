@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import { useAuth } from '@/hooks/use-auth'
 import { useParams, useRouter } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
@@ -32,6 +33,18 @@ import {
   quotationTotals,
 } from '@/lib/data/quotations'
 import { formatCurrency, formatDate, formatNumber } from '@/lib/ui-meta'
+
+function validQuotationDates({ date, validUntil }: { date: string; validUntil: string }) {
+  if (!date || !validUntil) {
+    toast.error('Teklif ve geçerlilik tarihlerini girin.')
+    return false
+  }
+  if (validUntil < date) {
+    toast.error('Geçerlilik tarihi teklif tarihinden önce olamaz.')
+    return false
+  }
+  return true
+}
 
 export function QuotationsPageClient() {
   const { quotations } = useErpCollections()
@@ -198,6 +211,7 @@ export function NewQuotationPageClient() {
   }
 
   async function handleSave() {
+    if (!validQuotationDates(form)) return
     const payloadLines = lines
       .filter((line) => line.product.trim())
       .map((line) => ({
@@ -212,22 +226,21 @@ export function NewQuotationPageClient() {
       return
     }
 
-    const nextQuotation = await createQuotation({
-      customer: form.customer,
-      date: form.date,
-      validUntil: form.validUntil,
-      note: `${form.note}\nSorumlu: ${form.owner}`.trim(),
-      status: 'draft',
-      lines: payloadLines,
-    })
-
-    if (!nextQuotation) {
-      toast.error('Teklif olusturulamadi')
-      return
+    try {
+      const nextQuotation = await createQuotation({
+        customer: form.customer,
+        date: form.date,
+        validUntil: form.validUntil,
+        note: `${form.note}\nSorumlu: ${form.owner}`.trim(),
+        status: 'draft',
+        lines: payloadLines,
+      })
+      if (!nextQuotation) throw new Error('Teklif oluşturulamadı.')
+      toast.success('Teklif oluşturuldu.')
+      router.push(`/teklifler/${nextQuotation.id}`)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Teklif oluşturulamadı.')
     }
-
-    toast.success('Teklif olusturuldu')
-    router.push(`/teklifler/${nextQuotation.id}`)
   }
 
   return (
@@ -260,6 +273,7 @@ export function NewQuotationPageClient() {
                 <FieldLabel htmlFor="quotation-date">Teklif Tarihi</FieldLabel>
                 <Input
                   id="quotation-date"
+                  type="date"
                   value={form.date}
                   onChange={(event) => updateField('date', event.target.value)}
                 />
@@ -268,6 +282,8 @@ export function NewQuotationPageClient() {
                 <FieldLabel htmlFor="quotation-valid">Gecerlilik</FieldLabel>
                 <Input
                   id="quotation-valid"
+                  type="date"
+                  min={form.date}
                   value={form.validUntil}
                   onChange={(event) =>
                     updateField('validUntil', event.target.value)
@@ -376,6 +392,7 @@ export function NewQuotationPageClient() {
 }
 
 export function QuotationDetailPageClient() {
+  const { isManager } = useAuth()
   const params = useParams<{ id: string }>()
   const router = useRouter()
   const { settings } = useAppSettings()
@@ -388,6 +405,7 @@ export function QuotationDetailPageClient() {
   } = useErpCollections()
   const quotation = getQuotationById(params.id)
   const [isEditing, setIsEditing] = useState(false)
+  const [converting, setConverting] = useState(false)
   const [form, setForm] = useState({
     customer: '',
     date: '',
@@ -440,6 +458,8 @@ export function QuotationDetailPageClient() {
   const meta = quotationStatusMeta[currentQuotation.status]
   const totals = quotationTotals(currentQuotation.lines)
   const draftEditable = currentQuotation.status === 'draft'
+  const canConvert = isManager && !currentQuotation.relatedInvoice &&
+    ['draft', 'sent', 'accepted'].includes(currentQuotation.status)
   const editTotals = quotationTotals(
     lines
       .filter((line) => line.product.trim())
@@ -452,26 +472,28 @@ export function QuotationDetailPageClient() {
   )
 
   async function handleConvert() {
-    const nextInvoice = await convertQuotationToInvoice(currentQuotation.id)
-
-    if (!nextInvoice) {
-      toast.error('Teklif faturaya donusturulemedi')
-      return
+    if (!canConvert || converting) return
+    setConverting(true)
+    try {
+      const nextInvoice = await convertQuotationToInvoice(currentQuotation.id)
+      if (!nextInvoice) throw new Error('Teklif faturaya dönüştürülemedi.')
+      toast.success('Teklif faturaya dönüştürüldü.')
+      router.push(`/faturalar/${nextInvoice.id}`)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Teklif faturaya dönüştürülemedi.')
+    } finally {
+      setConverting(false)
     }
-
-    toast.success('Teklif faturaya donusturuldu')
-    router.push(`/faturalar/${nextInvoice.id}`)
   }
 
   async function handleStatusChange(status: typeof currentQuotation.status) {
-    const updated = await updateQuotationStatus(currentQuotation.id, status)
-
-    if (!updated) {
-      toast.error('Teklif durumu guncellenemedi')
-      return
+    try {
+      const updated = await updateQuotationStatus(currentQuotation.id, status)
+      if (!updated) throw new Error('Teklif durumu güncellenemedi.')
+      toast.success('Teklif durumu güncellendi.')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Teklif durumu güncellenemedi.')
     }
-
-    toast.success('Teklif durumu guncellendi')
   }
 
   function updateField<K extends keyof typeof form>(key: K, value: string) {
@@ -502,6 +524,7 @@ export function QuotationDetailPageClient() {
   }
 
   async function handleSave() {
+    if (!validQuotationDates(form)) return
     const payloadLines = lines
       .filter((line) => line.product.trim())
       .map((line) => ({
@@ -516,22 +539,18 @@ export function QuotationDetailPageClient() {
       return
     }
 
-    const updated = await updateQuotation(currentQuotation.id, {
-      customer: form.customer,
-      date: form.date,
-      validUntil: form.validUntil,
-      note: form.note,
-      status: 'draft',
-      lines: payloadLines,
-    })
-
-    if (!updated) {
-      toast.error('Teklif guncellenemedi')
-      return
+    try {
+      const updated = await updateQuotation(currentQuotation.id, {
+        ...form,
+        status: 'draft',
+        lines: payloadLines,
+      })
+      if (!updated) throw new Error('Teklif güncellenemedi.')
+      toast.success('Teklif güncellendi.')
+      setIsEditing(false)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Teklif güncellenemedi.')
     }
-
-    toast.success('Teklif guncellendi')
-    setIsEditing(false)
   }
 
   return (
@@ -604,8 +623,8 @@ export function QuotationDetailPageClient() {
         <Button variant="outline" onClick={() => window.print()}>
           Yazdir / PDF
         </Button>
-        {!currentQuotation.relatedInvoice ? (
-          <Button onClick={() => void handleConvert()}>Faturaya Cevir</Button>
+        {canConvert && !isEditing ? (
+          <Button disabled={converting} onClick={() => void handleConvert()}>Faturaya Cevir</Button>
         ) : null}
         <Button render={<Link href="/teklifler/yeni">Yeni Teklif</Link>} />
       </PageHeader>
@@ -642,10 +661,15 @@ export function QuotationDetailPageClient() {
               </Field>
               <div className="grid gap-4 md:grid-cols-2">
                 <Input
+                  type="date"
+                  aria-label="Teklif tarihi"
                   value={form.date}
                   onChange={(event) => updateField('date', event.target.value)}
                 />
                 <Input
+                  type="date"
+                  aria-label="Geçerlilik tarihi"
+                  min={form.date}
                   value={form.validUntil}
                   onChange={(event) => updateField('validUntil', event.target.value)}
                 />

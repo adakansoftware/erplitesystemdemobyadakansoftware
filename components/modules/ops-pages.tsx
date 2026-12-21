@@ -42,7 +42,6 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   balanceMeta,
-  defaultStatement,
 } from '@/lib/data/accounts'
 import { dealStageMeta, leadStatusMeta, taskPriorityMeta } from '@/lib/data/crm'
 import { transactionMeta } from '@/lib/data/finance'
@@ -62,6 +61,16 @@ function readHash() {
   return window.location.hash.replace('#', '')
 }
 
+const emptyAccountForm = {
+  name: '',
+  type: 'customer',
+  taxNumber: '',
+  city: '',
+  phone: '',
+  email: '',
+  creditLimit: '0',
+}
+
 export function CurrentAccountsPageClient() {
   const {
     createCurrentAccount,
@@ -74,16 +83,8 @@ export function CurrentAccountsPageClient() {
   const [tab, setTab] = useState<'all' | 'customer' | 'supplier'>('all')
   const [selectedId, setSelectedId] = useState('CARI-001')
   const [isFormOpen, setIsFormOpen] = useState(false)
-  const [form, setForm] = useState({
-    name: '',
-    type: 'customer',
-    taxNumber: '',
-    city: '',
-    phone: '',
-    email: '',
-    creditLimit: '0',
-    balance: '0',
-  })
+  const [closingAccount, setClosingAccount] = useState(false)
+  const [form, setForm] = useState(emptyAccountForm)
 
   useEffect(() => {
     const hash = readHash()
@@ -110,8 +111,11 @@ export function CurrentAccountsPageClient() {
     filteredAccounts[0] ??
     currentAccounts[0]
 
+  const isCreating = isFormOpen || !selectedAccount
+
   useEffect(() => {
-    if (!selectedAccount) {
+    if (isCreating) {
+      setForm(emptyAccountForm)
       return
     }
 
@@ -123,12 +127,9 @@ export function CurrentAccountsPageClient() {
       phone: selectedAccount.phone,
       email: selectedAccount.email,
       creditLimit: String(selectedAccount.creditLimit),
-      balance: String(selectedAccount.balance),
     })
-  }, [selectedAccount])
-  const previewStatement =
-    (selectedAccount ? getStatementByAccountId(selectedAccount.id) : defaultStatement) ??
-    defaultStatement
+  }, [selectedAccount, isCreating])
+  const previewStatement = isCreating ? [] : getStatementByAccountId(selectedAccount.id) ?? []
 
   const receivable = currentAccounts
     .filter((item) => item.balance > 0)
@@ -150,7 +151,7 @@ export function CurrentAccountsPageClient() {
       phone: form.phone,
       email: form.email,
       creditLimit: Number(form.creditLimit || 0),
-      balance: Number(form.balance || 0),
+      balance: 0,
     })
 
     toast.success('Cari hesap olusturuldu')
@@ -171,20 +172,24 @@ export function CurrentAccountsPageClient() {
       phone: form.phone,
       email: form.email,
       creditLimit: Number(form.creditLimit || 0),
-      balance: Number(form.balance || 0),
     })
 
     toast.success('Cari hesap guncellendi')
   }
 
   async function handleDelete() {
-    if (!selectedAccount) {
-      return
-    }
+    if (!selectedAccount || closingAccount) return
 
-    await deleteCurrentAccount(selectedAccount.id)
-    toast.success('Cari hesap silindi')
-    setSelectedId(currentAccounts[0]?.id ?? '')
+    setClosingAccount(true)
+    try {
+      await deleteCurrentAccount(selectedAccount.id)
+      setSelectedId((current) => current === selectedAccount.id ? '' : current)
+      toast.success('Cari hesap kapatıldı.')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Cari hesap kapatılamadı.')
+    } finally {
+      setClosingAccount(false)
+    }
   }
 
   return (
@@ -193,9 +198,11 @@ export function CurrentAccountsPageClient() {
         title="Cari Hesaplar"
         description="Musteri ve tedarikci bakiyeleri ile hesap hareketleri."
         actions={
-          <Button onClick={() => setIsFormOpen((current) => !current)}>
-            Yeni Cari Ekle
-          </Button>
+          selectedAccount && (
+            <Button onClick={() => setIsFormOpen((current) => !current)}>
+              {isCreating ? 'Vazgeç' : 'Yeni Cari Ekle'}
+            </Button>
+          )
         }
       />
 
@@ -264,7 +271,7 @@ export function CurrentAccountsPageClient() {
             <TableBody>
               {filteredAccounts.map((account) => {
                 const meta = balanceMeta(account.balance)
-                const isSelected = account.id === selectedAccount?.id
+                const isSelected = !isCreating && account.id === selectedAccount.id
 
                 return (
                   <TableRow
@@ -272,7 +279,7 @@ export function CurrentAccountsPageClient() {
                     id={account.id}
                     className="scroll-mt-24 cursor-pointer data-[state=selected]:bg-muted"
                     data-state={isSelected ? 'selected' : undefined}
-                    onClick={() => setSelectedId(account.id)}
+                    onClick={() => { setIsFormOpen(false); setSelectedId(account.id) }}
                   >
                     <TableCell className="pl-6">
                       <div className="flex flex-col">
@@ -317,8 +324,8 @@ export function CurrentAccountsPageClient() {
         </SectionCard>
 
         <SectionCard
-          title={selectedAccount.name}
-          description="Secili cari icin son hesap hareketleri"
+          title={isCreating ? 'Yeni cari hesap' : selectedAccount.name}
+          description={isCreating ? 'Yeni hesap sıfır bakiye ile açılır.' : 'Seçili cari için son hesap hareketleri'}
           contentClassName="space-y-3"
         >
           <div className="grid gap-3">
@@ -365,12 +372,12 @@ export function CurrentAccountsPageClient() {
               </div>
             </FieldGroup>
             <div className="flex gap-2">
-              <Button onClick={() => void (isFormOpen ? handleCreate() : handleUpdate())}>
-                {isFormOpen ? 'Cariyi Kaydet' : 'Degisiklikleri Kaydet'}
+              <Button onClick={() => void (isCreating ? handleCreate() : handleUpdate())}>
+                {isCreating ? 'Cariyi Kaydet' : 'Degisiklikleri Kaydet'}
               </Button>
-              {!isFormOpen ? (
-                <Button variant="outline" onClick={() => void handleDelete()}>
-                  Sil
+              {!isCreating ? (
+                <Button variant="outline" disabled={closingAccount} onClick={() => void handleDelete()}>
+                  {closingAccount ? 'Kapatılıyor…' : 'Hesabı kapat'}
                 </Button>
               ) : null}
             </div>
@@ -570,6 +577,7 @@ export function CurrentAccountDetailPageClient() {
 }
 
 export function FinancePageClient() {
+  const { isManager } = useAuth()
   const { createTransaction, financeAccounts, transactions } = useErpCollections()
   const [query, setQuery] = useState('')
   const [tab, setTab] = useState<'all' | 'cash' | 'bank'>('all')
@@ -661,14 +669,18 @@ export function FinancePageClient() {
         title="Kasa & Banka"
         description="Kasa ve banka hesap bakiyeleri ile son hareketler."
       >
-        <Button variant="outline" onClick={() => openTransactionForm('income')}>
-          <Plus data-icon="inline-start" />
-          Gelir Ekle
-        </Button>
-        <Button variant="outline" onClick={() => openTransactionForm('expense')}>
-          <Minus data-icon="inline-start" />
-          Gider Ekle
-        </Button>
+        {isManager && (
+          <>
+            <Button variant="outline" onClick={() => openTransactionForm('income')}>
+              <Plus data-icon="inline-start" />
+              Gelir Ekle
+            </Button>
+            <Button variant="outline" onClick={() => openTransactionForm('expense')}>
+              <Minus data-icon="inline-start" />
+              Gider Ekle
+            </Button>
+          </>
+        )}
       </PageHeader>
 
       <MetricGrid
@@ -804,7 +816,7 @@ export function FinancePageClient() {
         </Table>
       </SectionCard>
 
-      <Dialog open={transactionDialogOpen} onOpenChange={setTransactionDialogOpen}>
+      <Dialog open={isManager && transactionDialogOpen} onOpenChange={setTransactionDialogOpen}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>
@@ -1157,6 +1169,7 @@ export function DealsPageClient() {
 }
 
 export function TasksPageClient() {
+  const { isManager } = useAuth()
   const { createTask, deleteTask, tasks, toggleTask } = useErpCollections()
   const [query, setQuery] = useState('')
   const [tab, setTab] = useState<'all' | 'open' | 'done'>('all')
@@ -1338,16 +1351,18 @@ export function TasksPageClient() {
                         >
                           {task.done ? 'Geri Ac' : 'Tamamla'}
                         </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={async () => {
-                            await deleteTask(task.id)
-                            toast.success('Gorev silindi')
-                          }}
-                        >
-                          Sil
-                        </Button>
+                        {isManager && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={async () => {
+                              await deleteTask(task.id)
+                              toast.success('Gorev silindi')
+                            }}
+                          >
+                            Sil
+                          </Button>
+                        )}
                         <Badge variant={task.done ? 'success' : 'secondary'}>
                           {task.done ? 'Tamamlandi' : 'Acik'}
                         </Badge>
@@ -1373,6 +1388,7 @@ export function SettingsPageClient() {
   const [usersLoading, setUsersLoading] = useState(false)
   const [userDialogOpen, setUserDialogOpen] = useState(false)
   const [editingUserId, setEditingUserId] = useState<string | null>(null)
+  const editingSelf = editingUserId === currentUser?.id
   const [userForm, setUserForm] = useState({
     name: '',
     email: '',
@@ -1502,8 +1518,7 @@ export function SettingsPageClient() {
       if (editingUserId) {
         await api.put(`/users/${editingUserId}`, {
           name: userForm.name,
-          role: userForm.role,
-          active: userForm.active,
+          ...(!editingSelf && { role: userForm.role, active: userForm.active }),
         })
         toast.success('Kullanici guncellendi')
       } else {
@@ -1539,6 +1554,10 @@ export function SettingsPageClient() {
   }
 
   async function handlePasswordChange() {
+    if (passwordForm.newPassword.length < 12) {
+      toast.error('Yeni şifre en az 12 karakter olmalı.')
+      return
+    }
     if (passwordForm.newPassword !== passwordForm.confirmPassword) {
       toast.error('Yeni sifre alanlari ayni olmali')
       return
@@ -1554,7 +1573,7 @@ export function SettingsPageClient() {
         newPassword: '',
         confirmPassword: '',
       })
-      toast.success('Sifre guncellendi')
+      window.location.replace('/login')
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Sifre guncellenemedi')
     }
@@ -1738,7 +1757,7 @@ export function SettingsPageClient() {
               </Field>
               <div className="grid gap-4 md:grid-cols-2">
                 <Field>
-                  <FieldLabel htmlFor="new-password">Yeni Sifre</FieldLabel>
+                  <FieldLabel htmlFor="new-password">Yeni şifre (en az 12 karakter)</FieldLabel>
                   <Input
                     id="new-password"
                     type="password"
@@ -1749,7 +1768,7 @@ export function SettingsPageClient() {
                   />
                 </Field>
                 <Field>
-                  <FieldLabel htmlFor="confirm-password">Yeni Sifre (Tekrar)</FieldLabel>
+                  <FieldLabel htmlFor="confirm-password">Yeni şifre (tekrar)</FieldLabel>
                   <Input
                     id="confirm-password"
                     type="password"
@@ -1838,14 +1857,16 @@ export function SettingsPageClient() {
         ) : null}
       </Tabs>
 
-      <Dialog open={userDialogOpen} onOpenChange={setUserDialogOpen}>
+      <Dialog open={canManageSettings && userDialogOpen} onOpenChange={setUserDialogOpen}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>
               {editingUserId ? 'Kullaniciyi Duzenle' : 'Yeni Kullanici'}
             </DialogTitle>
             <DialogDescription>
-              ERP kullanicisini ve rol bilgisini yonetin.
+              {editingSelf
+                ? 'Kendi adınızı düzenleyebilirsiniz. Rolünüzü değiştiremez veya hesabınızı kapatamazsınız.'
+                : 'ERP kullanıcısını ve rol bilgisini yönetin.'}
             </DialogDescription>
           </DialogHeader>
           <FieldGroup>
@@ -1883,6 +1904,7 @@ export function SettingsPageClient() {
               <FieldLabel>Rol</FieldLabel>
               <Select
                 value={userForm.role}
+                disabled={editingSelf}
                 onValueChange={(value) =>
                   updateUserField('role', value as ManagedUser['role'])
                 }
@@ -1907,6 +1929,7 @@ export function SettingsPageClient() {
                 </div>
                 <Switch
                   checked={userForm.active}
+                  disabled={editingSelf}
                   onCheckedChange={(checked) => updateUserField('active', checked)}
                 />
               </div>

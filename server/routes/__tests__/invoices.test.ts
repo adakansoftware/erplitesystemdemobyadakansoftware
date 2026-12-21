@@ -174,7 +174,8 @@ describe('POST /api/invoices', () => {
     )
 
     expect(response.status).toBe(422)
-    expect(transactionMock).not.toHaveBeenCalled()
+    expect(transactionMock).toHaveBeenCalledTimes(1)
+    expect(insertMock).not.toHaveBeenCalled()
   })
 
   it('creates an invoice inside a transaction', async () => {

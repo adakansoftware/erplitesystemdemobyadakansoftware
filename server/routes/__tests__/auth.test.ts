@@ -5,9 +5,14 @@ import { hashPassword } from '../../lib/auth'
 const selectWhereMock = vi.hoisted(() => vi.fn())
 const insertValuesMock = vi.hoisted(() => vi.fn())
 const updateWhereMock = vi.hoisted(() => vi.fn())
+const lockedUser = vi.hoisted(() => vi.fn())
 
 vi.mock('../../db/client', () => ({
   db: {
+    transaction: (callback: (tx: unknown) => Promise<unknown>) => callback({
+      select: () => ({ from: () => ({ where: () => ({ for: lockedUser }) }) }),
+      insert: () => ({ values: insertValuesMock }),
+    }),
     select: vi.fn(() => ({
       from: vi.fn(() => ({
         where: selectWhereMock,
@@ -46,6 +51,7 @@ beforeEach(async () => {
 
   selectWhereMock.mockReset()
   insertValuesMock.mockReset()
+  lockedUser.mockReset().mockResolvedValue([{ id: 'usr-1' }])
   updateWhereMock.mockReset()
 
   selectWhereMock
@@ -89,11 +95,23 @@ beforeEach(async () => {
       },
     ])
 
+  selectWhereMock.mockResolvedValueOnce([{active:true}])
   insertValuesMock.mockResolvedValue([])
-  updateWhereMock.mockResolvedValue([])
+  updateWhereMock.mockReturnValue({ returning: async () => [{id:'next'}] })
 })
 
 describe('auth routes', () => {
+  it('does not issue a session if the account changed during login', async () => {
+    lockedUser.mockResolvedValueOnce([])
+    const response = await appModule.app.request('/api/auth/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tenantSlug: 'demo', email: 'admin@demo.com', password: 'demo123' }),
+    })
+    expect(response.status).toBe(401)
+    expect(response.headers.has('set-cookie')).toBe(false)
+    expect(insertValuesMock).not.toHaveBeenCalled()
+  })
+
   it('supports login, refresh, and logout', async () => {
     const client = testClient(appModule.app) as any
 
@@ -106,6 +124,8 @@ describe('auth routes', () => {
     expect(loginBody.data.user.email).toBe('admin@demo.com')
     expect(loginBody.data.token).toBeTypeOf('string')
 
+    const raw = loginResponse.headers.get('set-cookie').match(/erp_refresh_token=([^;]+)/)[1]
+    expect(insertValuesMock.mock.calls[0][0].token).not.toBe(raw)
     const refreshResponse = await client.api.auth.refresh.$post(
       {},
       {

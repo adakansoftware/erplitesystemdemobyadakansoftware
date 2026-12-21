@@ -36,6 +36,8 @@ import { quotations } from '../../lib/data/quotations'
 import { sql } from 'drizzle-orm'
 
 async function main() {
+  const password = process.env.SEED_PASSWORD || (process.env.NODE_ENV === 'production' ? '' : 'demo123')
+  if (!password || (process.env.NODE_ENV === 'production' && password.length < 12)) throw new Error('Set SEED_PASSWORD before seeding')
   await db.execute(sql`truncate table
     transactions,
     finance_accounts,
@@ -84,7 +86,7 @@ async function main() {
     .values({
       tenantId: defaultTenant.id,
       email: 'admin@demo.com',
-      passwordHash: await hashPassword('demo123'),
+      passwordHash: await hashPassword(password),
       name: 'Mehmet Adakan',
       role: 'admin',
     })
@@ -95,7 +97,7 @@ async function main() {
     .values({
       tenantId: defaultTenant.id,
       email: 'satis@demo.com',
-      passwordHash: await hashPassword('demo123'),
+      passwordHash: await hashPassword(password),
       name: 'Satis Temsilcisi',
       role: 'sales',
     })

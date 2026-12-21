@@ -6,32 +6,46 @@ import { z } from 'zod'
 import { db } from '../db/client'
 import { productCategories, products, stockMovements, users, warehouses } from '../db/schema'
 import { audit } from '../lib/audit'
+import { clientAddress } from '../lib/request'
 import { cached, invalidate, tenantCacheKey, tenantCachePattern } from '../lib/cache'
 import { insertWithGeneratedId, isUniqueViolation, nextSequenceId } from '../lib/ids'
-import { attachProductStocks, getProductStock } from '../lib/rules'
+import { attachProductStocks, getProductStock, resolveDefaultWarehouseId } from '../lib/rules'
+import { notifyLowStock, price, stockBalance, stockCount, stockQuantity, taxRate } from '../lib/inventory'
 import { created, fail, ok } from '../lib/http'
 import { requireRole } from '../middleware/auth'
 import { validate } from '../middleware/validate'
 
-const createSchema = z.object({
-  name: z.string().min(2),
-  sku: z.string().min(2),
-  barcode: z.string().optional().nullable(),
-  category: z.string().optional().nullable(),
+const productSchema = z.object({
+  name: z.string().trim().min(2).max(255),
+  sku: z.string().trim().min(2).max(100),
+  barcode: z.string().trim().max(50).nullish(),
+  category: z.string().trim().max(100).nullish(),
   categoryId: z.string().uuid().optional().nullable(),
-  brand: z.string().optional().nullable(),
-  unit: z.string().default('Adet'),
-  costPrice: z.coerce.number().default(0),
-  salePrice: z.coerce.number().default(0),
-  taxRate: z.coerce.number().default(20),
-  reorderPoint: z.coerce.number().int().default(0),
-  status: z.string().default('active'),
+  brand: z.string().trim().max(100).nullish(),
+  unit: z.string().trim().min(1).max(30),
+  costPrice: price,
+  salePrice: price,
+  taxRate,
+  reorderPoint: stockCount,
+  status: z.enum(['active', 'passive', 'draft', 'archived']),
   description: z.string().optional().nullable(),
 })
 
-const updateSchema = createSchema.partial()
+// Keep creation defaults out of partial updates, especially when archiving a product.
+const createSchema = productSchema.extend({
+  unit: productSchema.shape.unit.default('Adet'),
+  costPrice: price.default(0),
+  salePrice: price.default(0),
+  taxRate: productSchema.shape.taxRate.default(20),
+  reorderPoint: productSchema.shape.reorderPoint.default(0),
+  status: productSchema.shape.status.default('active'),
+  openingStock: stockQuantity.default(0),
+})
+const updateSchema = productSchema.partial().extend({
+  stockAdjustment: z.object({ expectedStock: stockQuantity, newStock: stockQuantity }).optional(),
+})
 const categorySchema = z.object({
-  name: z.string().min(2),
+  name: z.string().trim().min(2).max(100),
 })
 
 export const productsRoutes = new Hono()
@@ -40,9 +54,10 @@ async function resolveCategoryId(
   input?: string | null,
   existingId?: string | null,
   tenantId?: string,
+  exec: Pick<typeof db, 'select' | 'insert'> = db,
 ) {
   if (existingId) {
-    const [existingCategory] = await db
+    const [existingCategory] = await exec
       .select({ id: productCategories.id })
       .from(productCategories)
       .where(
@@ -58,7 +73,7 @@ async function resolveCategoryId(
     return undefined
   }
 
-  const [existing] = await db
+  const [existing] = await exec
     .select()
     .from(productCategories)
     .where(
@@ -71,7 +86,7 @@ async function resolveCategoryId(
     return existing.id
   }
 
-  const [createdCategory] = await db
+  const [createdCategory] = await exec
     .insert(productCategories)
     .values({ tenantId, name: input })
     .returning()
@@ -160,7 +175,7 @@ productsRoutes.get('/categories', async (c) => {
   )
 })
 
-productsRoutes.post('/categories', validate(categorySchema), async (c) => {
+productsRoutes.post('/categories', requireRole('admin', 'manager'), validate(categorySchema), async (c) => {
   const body = c.get('validatedBody') as z.infer<typeof categorySchema>
   const tenantId = c.get('tenantId')
   const [existing] = await db
@@ -326,41 +341,30 @@ productsRoutes.post('/import', requireRole('admin', 'manager'), validate(product
   }
   await invalidate(tenantCachePattern('products:list', tenantId))
   await invalidate(tenantCachePattern('stock:summary', tenantId))
-  await audit({ userId: c.get('user')?.id, entity: 'products_import', action: 'create', newValues: { count: rows.length } })
+  await audit({ ip: clientAddress(c), userId: c.get('user')?.id, entity: 'products_import', action: 'create', newValues: { count: rows.length } })
   return created(c, { count: rows.length })
 })
 
-productsRoutes.post('/', validate(createSchema), async (c) => {
+productsRoutes.post('/', requireRole('admin', 'manager'), validate(createSchema), async (c) => {
   const body = c.get('validatedBody') as z.infer<typeof createSchema>
   const tenantId = c.get('tenantId')
-  const categoryId = await resolveCategoryId(body.category, body.categoryId, tenantId)
-  if (body.categoryId && !categoryId) {
-    return fail(c, 404, 'Category not found')
-  }
-  const [existingSku] = await db
-    .select({ id: products.id })
-    .from(products)
-    .where(
-      and(
-        eq(products.sku, body.sku),
-        ...(tenantId ? [eq(products.tenantId, tenantId)] : []),
-      ),
-    )
-  if (existingSku) {
-    return fail(c, 409, 'Product SKU already exists')
-  }
+  if (!tenantId) return fail(c, 403, 'İşletme gerekli.')
+  const userId = c.get('user')?.id
+  const [existingSku] = await db.select({ id: products.id }).from(products)
+    .where(and(eq(products.sku, body.sku), eq(products.tenantId, tenantId)))
+  if (existingSku) return fail(c, 409, 'Product SKU already exists')
+
   let productRow: typeof products.$inferSelect | undefined
-  await insertWithGeneratedId(
-    async () =>
-      (await db
-        .select({ id: products.id })
-        .from(products)
-        .where(tenantId ? eq(products.tenantId, tenantId) : undefined)).map((item) => item.id),
-    (ids) => nextSequenceId(ids, 'PRD', tenantId),
-    async (nextId) => {
-      const [row] = await db
-        .insert(products)
-        .values({
+  try {
+    await insertWithGeneratedId(
+      async () =>
+        (await db.select({ id: products.id }).from(products)
+          .where(eq(products.tenantId, tenantId))).map((item) => item.id),
+      (ids) => nextSequenceId(ids, 'PRD', tenantId),
+      (nextId) => db.transaction(async tx => {
+        const categoryId = await resolveCategoryId(body.category, body.categoryId, tenantId, tx)
+        if (body.categoryId && !categoryId) return
+        const [row] = await tx.insert(products).values({
           id: nextId,
           tenantId,
           name: body.name,
@@ -375,61 +379,78 @@ productsRoutes.post('/', validate(createSchema), async (c) => {
           reorderPoint: body.reorderPoint,
           status: body.status,
           description: body.description,
-        })
-        .returning()
-      productRow = row
-    },
-  )
+        }).returning()
+        if (body.openingStock > 0) {
+          await tx.insert(stockMovements).values({
+            tenantId,
+            productId: row.id,
+            warehouseId: await resolveDefaultWarehouseId(tenantId, tx),
+            type: 'in',
+            qty: String(body.openingStock),
+            unitCost: String(body.costPrice),
+            note: 'Açılış stok bakiyesi',
+            createdBy: userId,
+          })
+        }
+        productRow = row
+      }),
+    )
+  } catch (error) {
+    if (isUniqueViolation(error)) return fail(c, 409, 'Product already exists')
+    throw error
+  }
+  if (!productRow) return fail(c, 404, 'Category not found')
+  if (body.openingStock > 0) notifyLowStock(tenantId, productRow, body.openingStock)
   await invalidate(tenantCachePattern('products:list', tenantId))
+  await invalidate(tenantCachePattern('stock:summary', tenantId))
   await audit({
-    userId: (c.get('user') as { id?: string } | undefined)?.id,
+    userId,
     action: 'create',
     entity: 'product',
-    entityId: productRow?.id,
+    entityId: productRow.id,
     newValues: productRow,
-    ip: c.req.header('x-forwarded-for'),
+    ip: clientAddress(c),
     userAgent: c.req.header('user-agent'),
   })
   return created(c, productRow)
 })
 
-productsRoutes.put('/:id', validate(updateSchema), async (c) => {
+productsRoutes.put('/:id', requireRole('admin', 'manager'), validate(updateSchema), async (c) => {
   const id = c.req.param('id')
   const body = c.get('validatedBody') as z.infer<typeof updateSchema>
   const tenantId = c.get('tenantId')
-  const categoryId = await resolveCategoryId(body.category, body.categoryId, tenantId)
-  if (body.categoryId && !categoryId) {
-    return fail(c, 404, 'Category not found')
-  }
-  if (body.sku) {
-    const [existingSku] = await db
-      .select()
-      .from(products)
-      .where(
-        and(
-          eq(products.sku, body.sku),
-          ...(tenantId ? [eq(products.tenantId, tenantId)] : []),
-        ),
-      )
-    if (existingSku && existingSku.id !== id) {
-      return fail(c, 409, 'Product SKU already exists')
+  if (!tenantId) return fail(c, 403, 'İşletme gerekli.')
+  const where = and(eq(products.id, id), eq(products.tenantId, tenantId))
+
+  const result = await db.transaction(async tx => {
+    const [existing] = await tx.select().from(products).where(where).for('update')
+    if (!existing) return { code: 404 as const, error: 'Product not found' }
+    if (body.sku && body.sku !== existing.sku) {
+      const [duplicate] = await tx.select({ id: products.id }).from(products)
+        .where(and(eq(products.sku, body.sku), eq(products.tenantId, tenantId)))
+      if (duplicate) return { code: 409 as const, error: 'Product SKU already exists' }
     }
-  }
-  const [existingProduct] = await db
-    .select({ id: products.id })
-    .from(products)
-    .where(
-      and(
-        eq(products.id, id),
-        ...(tenantId ? [eq(products.tenantId, tenantId)] : []),
-      ),
-    )
-  if (!existingProduct) {
-    return fail(c, 404, 'Product not found')
-  }
-  await db
-    .update(products)
-    .set({
+    const adjustment = body.stockAdjustment
+    let movement: typeof stockMovements.$inferInsert | undefined
+    if (adjustment && adjustment.newStock !== adjustment.expectedStock) {
+      const warehouseId = await resolveDefaultWarehouseId(tenantId, tx)
+      const { total, available } = await stockBalance(tx, tenantId, id, warehouseId)
+      if (total !== adjustment.expectedStock) {
+        return { code: 409 as const, error: 'Stok miktarı değişti. Ürün kartını yenileyin.' }
+      }
+      const delta = Number((adjustment.newStock - total).toFixed(3))
+      if (delta < 0 && available < -delta) {
+        return { code: 422 as const, error: 'Varsayılan depoda yeterli stok yok.' }
+      }
+      movement = {
+        tenantId, productId: id, warehouseId, type: delta > 0 ? 'in' : 'out',
+        qty: String(Math.abs(delta)), unitCost: String(body.costPrice ?? existing.costPrice),
+        note: 'Ürün kartı stok düzeltmesi', createdBy: c.get('user')?.id,
+      }
+    }
+    const categoryId = await resolveCategoryId(body.category, body.categoryId, tenantId, tx)
+    if (body.categoryId && !categoryId) return { code: 404 as const, error: 'Category not found' }
+    const [product] = await tx.update(products).set({
       name: body.name,
       sku: body.sku,
       barcode: body.barcode,
@@ -443,28 +464,21 @@ productsRoutes.put('/:id', validate(updateSchema), async (c) => {
       status: body.status,
       description: body.description,
       updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(products.id, id),
-        ...(tenantId ? [eq(products.tenantId, tenantId)] : []),
-      ),
-    )
-
-  const [product] = await db
-    .select()
-    .from(products)
-    .where(
-      and(
-        eq(products.id, id),
-        ...(tenantId ? [eq(products.tenantId, tenantId)] : []),
-      ),
-    )
+    }).where(where).returning()
+    if (movement) await tx.insert(stockMovements).values(movement)
+    return { product, adjustedStock: movement ? adjustment?.newStock : undefined }
+  }).catch(error => {
+    if (isUniqueViolation(error)) return { code: 409 as const, error: 'Product already exists' }
+    throw error
+  })
+  if (result.code) return fail(c, result.code, result.error)
+  if (result.adjustedStock != null) notifyLowStock(tenantId, result.product, result.adjustedStock)
   await invalidate(tenantCachePattern('products:list', tenantId))
-  return ok(c, product)
+  await invalidate(tenantCachePattern('stock:summary', tenantId))
+  return ok(c, result.product)
 })
 
-productsRoutes.delete('/:id', async (c) => {
+productsRoutes.delete('/:id', requireRole('admin', 'manager'), async (c) => {
   const id = c.req.param('id')
   const tenantId = c.get('tenantId')
   const [existingProduct] = await db

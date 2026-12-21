@@ -16,7 +16,6 @@ import {
   Settings,
   Sun,
   User,
-  UserPlus,
 } from 'lucide-react'
 import { SearchInput } from '@/components/shared/search-input'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
@@ -37,9 +36,9 @@ import { useAuth } from '@/hooks/use-auth'
 import { useNotifications } from '@/hooks/use-notifications'
 
 const quickCreateItems = [
-  { label: 'Yeni Urun', icon: Package, href: '/urunler/yeni' },
-  { label: 'Yeni Teklif', icon: FileText, href: '/teklifler/yeni' },
-  { label: 'Yeni Fatura', icon: Receipt, href: '/faturalar/yeni' },
+  { label: 'Yeni Ürün', icon: Package, href: '/urunler/yeni', managerOnly: true },
+  { label: 'Yeni Teklif', icon: FileText, href: '/teklifler/yeni', managerOnly: false },
+  { label: 'Yeni Fatura', icon: Receipt, href: '/faturalar/yeni', managerOnly: true },
 ] as const
 
 export function Topbar() {
@@ -47,7 +46,8 @@ export function Topbar() {
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
-  const { currentUser, logout } = useAuth()
+  const { currentUser, isManager, logout } = useAuth()
+  const availableItems = quickCreateItems.filter((item) => isManager || !item.managerOnly)
   const notifications = useNotifications()
   const [searchValue, setSearchValue] = useState('')
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
@@ -82,8 +82,7 @@ export function Topbar() {
   }
 
   async function handleLogout() {
-    await logout()
-    router.replace('/login')
+    if (await logout()) window.location.replace('/login')
   }
 
   return (
@@ -183,7 +182,7 @@ export function Topbar() {
               <DropdownMenuGroup>
                 <DropdownMenuLabel>Yeni kayit</DropdownMenuLabel>
                 <DropdownMenuSeparator />
-                {quickCreateItems.map((item) => (
+                {availableItems.map((item) => (
                   <DropdownMenuItem
                     key={item.label}
                     onClick={() => router.push(item.href)}
@@ -239,7 +238,7 @@ export function Topbar() {
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" onClick={() => void handleLogout()}>
                 <LogOut />
-                Cikis Yap
+                Çıkış Yap
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>

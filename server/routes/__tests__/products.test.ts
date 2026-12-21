@@ -3,14 +3,16 @@ import { testClient } from 'hono/testing'
 
 const selectMock = vi.hoisted(() => vi.fn())
 const insertMock = vi.hoisted(() => vi.fn())
+const updateMock = vi.hoisted(() => vi.fn())
+const transactionMock = vi.hoisted(() => vi.fn())
 
 vi.mock('../../db/client', () => ({
   db: {
     select: selectMock,
     insert: insertMock,
-    update: vi.fn(),
+    update: updateMock,
     delete: vi.fn(),
-    transaction: vi.fn(),
+    transaction: transactionMock,
   },
 }))
 
@@ -41,6 +43,7 @@ vi.mock('../../middleware/auth', async () => {
 })
 
 vi.mock('../../lib/audit', () => ({ audit: vi.fn() }))
+vi.mock('../../lib/event-bus', () => ({ eventBus: { emit: vi.fn() } }))
 vi.mock('../../lib/cache', () => ({
   cached: vi.fn(async (_key: string, _ttl: number, fn: () => Promise<unknown>) => fn()),
   invalidate: vi.fn(),
@@ -65,6 +68,7 @@ vi.mock('../../lib/rules', () => ({
     items.map((item) => ({ ...item, totalStock: 8 })),
   ),
   getProductStock: vi.fn(async () => 8),
+  resolveDefaultWarehouseId: vi.fn(async () => 'WH-01'),
 }))
 
 let appModule: Awaited<typeof import('../../app')>
@@ -76,6 +80,10 @@ beforeAll(async () => {
 beforeEach(() => {
   selectMock.mockReset()
   insertMock.mockReset()
+  updateMock.mockReset()
+  transactionMock.mockReset().mockImplementation(async callback =>
+    callback({ select: selectMock, insert: insertMock, update: updateMock }),
+  )
   insertMock.mockImplementation(() => ({
     values: () => ({
       returning: async () => [],
@@ -201,18 +209,9 @@ describe('POST /api/products', () => {
 
 describe('PUT /api/products/:id', () => {
   it('returns 404 for a missing product', async () => {
-    selectMock.mockReset()
-    selectMock
-      .mockImplementationOnce(() => ({
-        from: () => ({
-          where: async () => [],
-        }),
-      }))
-      .mockImplementationOnce(() => ({
-        from: () => ({
-          where: async () => [],
-        }),
-      }))
+    selectMock.mockReset().mockReturnValueOnce({
+      from: () => ({ where: () => ({ for: async () => [] }) }),
+    })
 
     const client = testClient(appModule.app) as any
     const response = await client.api.products[':id'].$put(
@@ -251,4 +250,74 @@ describe('DELETE /api/products/:id', () => {
 
     expect(response.status).toBe(404)
   })
+})
+
+describe('Product card and inventory changes', () => {
+  const headers = { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' }
+  const product = { id: 'PRD-001', name: 'Kalem', sku: 'KLM', costPrice: '3.25', reorderPoint: 1 }
+  const save = (body: unknown) => appModule.app.request('/api/products/PRD-001', {
+    method: 'PUT', headers, body: JSON.stringify(body),
+  })
+  const create = (fields: object) => appModule.app.request('/api/products', {
+    method: 'POST', headers, body: JSON.stringify({ name: product.name, sku: product.sku, ...fields }),
+  })
+  function mockExistingProduct(total = '8.1', available = '4.1') {
+    selectMock.mockReset().mockReturnValueOnce({
+      from: () => ({ where: () => ({ for: async () => [product] }) }),
+    }).mockReturnValueOnce({
+      from: () => ({ where: async () => [{ total, available }] }),
+    })
+    const set = vi.fn(() => ({ where: () => ({ returning: async () => [product] }) }))
+    updateMock.mockReturnValue({ set })
+    return set
+  }
+  it('writes opening stock together with its product', async () => {
+    selectMock.mockReset().mockReturnValue({ from: () => ({ where: async () => [] }) })
+    const values = vi.fn(() => ({ returning: async () => [product] }))
+    insertMock.mockReturnValue({ values })
+    expect((await create({ openingStock: 2.25, costPrice: 3.25 })).status).toBe(201)
+    expect(transactionMock).toHaveBeenCalledTimes(1)
+    expect(values).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      productId: product.id, warehouseId: 'WH-01', qty: '2.25', type: 'in', unitCost: '3.25',
+    }))
+  })
+
+  it.each([
+    { openingStock: -1 }, { openingStock: 0.0001 }, { openingStock: true },
+    { salePrice: 5.005 }, { reorderPoint: 2147483648 }, { status: 'unsupported' },
+  ])('rejects invalid product values %o', async (fields) => {
+    expect((await create(fields)).status).toBe(400)
+    expect(insertMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps fields omitted by an archive update unchanged', async () => {
+    const set = mockExistingProduct()
+    expect((await save({ status: 'archived' })).status).toBe(200)
+    expect(set).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'archived', costPrice: undefined, salePrice: undefined, unit: undefined,
+      taxRate: undefined, reorderPoint: undefined,
+    }))
+    expect(insertMock).not.toHaveBeenCalled()
+  })
+
+  it('updates stock at database precision in the same transaction', async () => {
+    mockExistingProduct()
+    const values = vi.fn()
+    insertMock.mockReturnValue({ values })
+    const response = await save({ stockAdjustment: { expectedStock: 8.1, newStock: 7.9 } })
+    expect(response.status).toBe(200)
+    expect(transactionMock).toHaveBeenCalledTimes(1)
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({
+      productId: product.id, warehouseId: 'WH-01', qty: '0.2', type: 'out',
+    }))
+  })
+
+  it.each([[9, 7, 409], [8.1, 3, 422]])(
+    'rejects stale or overdrawn edits without updating the card', async (expectedStock, newStock, code) => {
+      mockExistingProduct()
+      expect((await save({ name: 'Kalem 2', stockAdjustment: { expectedStock, newStock } })).status).toBe(code)
+      expect(updateMock).not.toHaveBeenCalled()
+      expect(insertMock).not.toHaveBeenCalled()
+    },
+  )
 })

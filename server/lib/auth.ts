@@ -1,15 +1,31 @@
-import { pbkdf2, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, pbkdf2, randomBytes, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
 import { SignJWT, jwtVerify } from 'jose'
+import { getCookie } from 'hono/cookie'
+import type { Context } from 'hono'
+import { z } from 'zod'
 
 const encoder = new TextEncoder()
 
-function secret() {
+export const accountRoles = ['admin', 'manager', 'sales'] as const
+
+export function hasAccountRole(role: string) {
+  return accountRoles.some(allowed => allowed === role)
+}
+
+export function validateAuthConfig() {
   const value = process.env.JWT_SECRET
   if (!value) {
     throw new Error('JWT_SECRET is not defined')
   }
-  return encoder.encode(value)
+  if (process.env.NODE_ENV === 'production' && (value.trim().length < 32 || value.trim().startsWith('change-this-'))) {
+    throw new Error('Configure a private JWT_SECRET of at least 32 characters')
+  }
+}
+
+function secret() {
+  validateAuthConfig()
+  return encoder.encode(process.env.JWT_SECRET)
 }
 
 export async function signAccessToken(payload: Record<string, unknown>) {
@@ -21,8 +37,29 @@ export async function signAccessToken(payload: Record<string, unknown>) {
 }
 
 export async function verifyToken(token: string) {
-  const result = await jwtVerify(token, secret())
+  const result = await jwtVerify(token, secret(), { algorithms: ['HS256'], requiredClaims: ['exp', 'iat'] })
   return result.payload
+}
+
+const claimsSchema = z.object({ id: z.uuid(), tenantId: z.uuid(), sid: z.uuid() })
+
+export async function accessClaims(token: string) {
+  const parsed = claimsSchema.safeParse(await verifyToken(token).catch(() => null))
+  return parsed.success ? parsed.data : null
+}
+
+// Cache only within this request. The session and current role are still checked in the DB.
+export async function requestClaims(c: Context) {
+  const cached = c.get('accessClaims')
+  if (cached !== undefined) return cached
+  const token = c.req.header('Authorization')?.replace(/^Bearer /, '') ?? getCookie(c, 'erp_token')
+  const claims = token ? await accessClaims(token) : null
+  c.set('accessClaims', claims)
+  return claims
+}
+
+export function refreshDigest(token: string) {
+  return createHash('sha256').update(token).digest('hex')
 }
 
 export function createRefreshToken() {

@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { useAuth } from '@/hooks/use-auth'
 
 type RealtimePayload = {
   event?: string
@@ -25,8 +26,10 @@ function resolveRealtimeUrl() {
 
 export function useRealtime() {
   const queryClient = useQueryClient()
+  const { isAuthenticated } = useAuth()
 
   useEffect(() => {
+    if (!isAuthenticated) return
     const url = resolveRealtimeUrl()
     if (!url) {
       return
@@ -35,14 +38,19 @@ export function useRealtime() {
     const ws = new WebSocket(url)
 
     ws.onmessage = (event) => {
-      const payload = JSON.parse(event.data) as RealtimePayload
-
-      if (payload.event === 'invoice.created' || payload.event === 'invoice.paid') {
+      let payload: RealtimePayload
+      try {
+        payload = JSON.parse(event.data)
+      } catch {
+        return
+      }
+      const invoiceCreated = payload?.event === 'invoice.created' || payload?.event === 'quotation.accepted'
+      if (invoiceCreated || payload?.event === 'invoice.paid') {
         void queryClient.invalidateQueries({ queryKey: ['invoices'] })
         void queryClient.invalidateQueries({ queryKey: ['current-accounts'] })
       }
 
-      if (payload.event === 'stock.low' || payload.event === 'purchase.received') {
+      if (invoiceCreated || payload?.event === 'stock.low' || payload?.event === 'purchase.received') {
         void queryClient.invalidateQueries({ queryKey: ['products'] })
       }
     }
@@ -52,7 +60,8 @@ export function useRealtime() {
     }
 
     return () => {
+      ws.onmessage = null
       ws.close()
     }
-  }, [queryClient])
+  }, [isAuthenticated, queryClient])
 }

@@ -1,8 +1,9 @@
 import { Redis } from '@upstash/redis'
 import { Ratelimit } from '@upstash/ratelimit'
 import { createMiddleware } from 'hono/factory'
-import type { Context } from 'hono'
+import { clientAddress } from '../lib/request'
 import { fail } from '../lib/http'
+import { requestClaims } from '../lib/auth'
 
 type Bucket = { count: number; resetAt: number }
 
@@ -27,47 +28,38 @@ function memoryLimit(key: string, max: number, windowMs: number) {
   return true
 }
 
-const upstash =
-  process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN
-    ? new Ratelimit({
-        redis: Redis.fromEnv(),
-        limiter: Ratelimit.slidingWindow(60, '1 m'),
-      })
-    : null
+const redis = process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN
+  ? Redis.fromEnv() : null
 
-async function allowRequest(key: string, max: number, windowMs: number) {
-  if (upstash) {
-    const { success } = await upstash.limit(key)
-    return success
+function limiter(max: number, minutes: number) {
+  const upstash = redis ? new Ratelimit({
+    redis,
+    limiter: Ratelimit.slidingWindow(max, `${minutes} m`),
+  }) : null
+  return async (key: string) => {
+    if (upstash) return (await upstash.limit(key)).success
+    return memoryLimit(key, max, minutes * 60_000)
   }
-  return memoryLimit(key, max, windowMs)
 }
 
-/**
- * X-Forwarded-For is only trusted when the server runs behind a proxy the
- * operator controls (TRUST_PROXY=1). Otherwise the header is client-controlled
- * and could be rotated per request to bypass rate limiting, so fall back to the
- * socket's remote address.
- */
-function clientKey(c: Context) {
-  if (process.env.TRUST_PROXY === '1') {
-    const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim()
-    if (forwarded) return forwarded
-  }
-  const remote = (
-    c.env as unknown as { incoming?: { socket?: { remoteAddress?: string } } } | undefined
-  )?.incoming?.socket?.remoteAddress
-  return remote || 'anonymous'
-}
+const allowRequest = limiter(60, 1)
+const allowAuth = limiter(5, 15)
 
 export const rateLimitMiddleware = createMiddleware(async (c, next) => {
-  const success = await allowRequest(clientKey(c), 60, 60_000)
+  const claims = await requestClaims(c)
+  const identity = claims ? `user:${claims.id}` : `ip:${clientAddress(c) ?? 'anonymous'}`
+  // Checking or ending a session must work even when a dashboard refresh fills the data quota.
+  const scope = c.req.path === '/api/auth/me' ? 'session'
+    : c.req.path === '/api/auth/logout' ? 'logout' : 'data'
+  const key = `${scope}:${identity}`
+  const success = await allowRequest(key)
   if (!success) return fail(c, 429, 'Too many requests')
   await next()
 })
 
 export const authRateLimit = createMiddleware(async (c, next) => {
-  const success = await allowRequest(`auth:${clientKey(c)}`, 5, 15 * 60_000)
+  const scope = c.req.path.endsWith('/refresh') ? 'refresh' : 'login'
+  const success = await allowAuth(`auth:${scope}:${clientAddress(c) ?? 'anonymous'}`)
   if (!success) return fail(c, 429, 'Too many login attempts')
   await next()
 })

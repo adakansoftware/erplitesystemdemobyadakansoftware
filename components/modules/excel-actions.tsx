@@ -44,7 +44,7 @@ export function CatalogExcel({ products }: { products: Product[] }) {
       p.sku,p.name,p.barcode,p.unit,p.costPrice,p.salePrice,p.taxRate,p.reorderPoint,p.brand,p.stock,p.category,p.status,
     ]) }]} />
     {isManager && <Button variant="outline" onClick={() => { setError(''); setRows([]); setOpen(true) }}><Upload />İçe aktar</Button>}
-    <Dialog open={open} onOpenChange={next => { if (!busy) setOpen(next) }}>
+    <Dialog open={isManager && open} onOpenChange={next => { if (!busy) setOpen(next) }}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Excel’den ürün ekle</DialogTitle>

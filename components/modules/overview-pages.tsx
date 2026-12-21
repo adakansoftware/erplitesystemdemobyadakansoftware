@@ -1,6 +1,8 @@
 'use client'
 
+import { useAuth } from '@/hooks/use-auth'
 import { useListFilter } from '@/hooks/use-list-filter'
+import { parseDecimal } from './form-number'
 import { dueWindow, istanbulDate, needsStock } from '@/lib/data/follow-up'
 import { useProducts } from '@/hooks/queries/use-products'
 import { BarcodeStock } from './barcode-stock'
@@ -124,6 +126,7 @@ function isWithinPeriod(value: string, period: 'month' | 'quarter' | 'year' | 'a
 }
 
 export function DashboardPageClient() {
+  const { isManager } = useAuth()
   const { financeAccounts } = useErpCollections()
   const { data: products = [], isLoading: loadingProducts, isError: productError, refetch: retryProducts } = useProducts()
   const { data: invoices = [], isLoading, isError, refetch } = useInvoices()
@@ -152,7 +155,7 @@ export function DashboardPageClient() {
       <PageHeader title="Genel Bakış">
         <Button variant="ghost" render={<Link href="/raporlar">Raporlar</Link>} />
         <Button variant="outline" render={<Link href="/teklifler/yeni">Yeni Teklif</Link>} />
-        <Button render={<Link href="/faturalar/yeni">Yeni Fatura</Link>} />
+        {isManager && <Button render={<Link href="/faturalar/yeni">Yeni Fatura</Link>} />}
       </PageHeader>
 
       <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-border ring-1 ring-border xl:grid-cols-4">
@@ -318,6 +321,7 @@ export function DashboardPageClient() {
 }
 
 export function StockPageClient() {
+  const { isManager } = useAuth()
   const { addStockMovement, products, stockMovements, warehouses } = useErpCollections()
   const [query, setQuery] = useState('')
   const [stockTab, setStockTab] = useListFilter('filtre', ['critical', 'low', 'healthy', 'restock'], 'all')
@@ -325,6 +329,7 @@ export function StockPageClient() {
   const [visible, setVisible] = useState(12)
   const [movementTab, setMovementTab] = useState('all')
   const [transferOpen, setTransferOpen] = useState(false)
+  const [transferring, setTransferring] = useState(false)
   const [transferForm, setTransferForm] = useState({
     productId: '',
     fromWarehouse: '',
@@ -405,11 +410,15 @@ export function StockPageClient() {
         title="Stok"
         description="Depo doluluğu, ürün miktarları ve stok hareketleri."
       >
-        <Button variant="outline" onClick={() => setTransferOpen(true)}>
-          <ArrowLeftRight data-icon="inline-start" />
-          Depo transferi
-        </Button>
-        <BarcodeStock />
+        {isManager && (
+          <>
+            <Button variant="outline" onClick={() => setTransferOpen(true)}>
+              <ArrowLeftRight data-icon="inline-start" />
+              Depo transferi
+            </Button>
+            <BarcodeStock />
+          </>
+        )}
       </PageHeader>
 
       <MetricGrid
@@ -608,7 +617,7 @@ export function StockPageClient() {
         </Table>
       </SectionCard>
 
-      <Dialog open={transferOpen} onOpenChange={setTransferOpen}>
+      <Dialog open={isManager && transferOpen} onOpenChange={(open) => { if (!transferring) setTransferOpen(open) }}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Depo Transferi</DialogTitle>
@@ -616,9 +625,9 @@ export function StockPageClient() {
               Kaynak depodan hedef depoya stok hareketi olusturun.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-4">
+          <fieldset className="space-y-4" disabled={transferring}>
             <Field>
-              <FieldLabel>Urun</FieldLabel>
+              <FieldLabel>Ürün</FieldLabel>
               <Select
                 value={transferForm.productId}
                 onValueChange={(value) =>
@@ -682,6 +691,7 @@ export function StockPageClient() {
             <Field>
               <FieldLabel>Miktar</FieldLabel>
               <Input
+                inputMode="decimal"
                 value={transferForm.qty}
                 onChange={(event) =>
                   setTransferForm((current) => ({ ...current, qty: event.target.value }))
@@ -697,9 +707,10 @@ export function StockPageClient() {
                 }
               />
             </Field>
-          </div>
+          </fieldset>
           <DialogFooter>
             <Button
+              disabled={transferring}
               onClick={async () => {
                 if (
                   !transferForm.productId ||
@@ -715,40 +726,29 @@ export function StockPageClient() {
                   return
                 }
 
-                const qty = Number(transferForm.qty || 0)
+                const qty = parseDecimal(transferForm.qty, 3)
                 if (!Number.isFinite(qty) || qty <= 0) {
-                  toast.error('Gecerli bir miktar girin')
+                  toast.error('En fazla üç ondalık basamaklı pozitif bir miktar girin.')
                   return
                 }
 
-                const selectedProduct = products.find(
-                  (product) => product.id === transferForm.productId,
-                )
-                const fromWarehouse = warehouses.find(
-                  (warehouse) => warehouse.id === transferForm.fromWarehouse,
-                )
-                const toWarehouse = warehouses.find(
-                  (warehouse) => warehouse.id === transferForm.toWarehouse,
-                )
-
-                await addStockMovement({
-                  productId: transferForm.productId,
-                  warehouseId: transferForm.fromWarehouse,
-                  warehouse: fromWarehouse?.name,
-                  type: 'out',
-                  qty,
-                  note: `Transfer: ${transferForm.note}`,
-                  product: selectedProduct?.name,
-                })
-                await addStockMovement({
-                  productId: transferForm.productId,
-                  warehouseId: transferForm.toWarehouse,
-                  warehouse: toWarehouse?.name,
-                  type: 'in',
-                  qty,
-                  note: `Transfer: ${transferForm.note}`,
-                  product: selectedProduct?.name,
-                })
+                setTransferring(true)
+                try {
+                  const movement = await addStockMovement({
+                    productId: transferForm.productId,
+                    warehouseId: transferForm.fromWarehouse,
+                    destinationWarehouseId: transferForm.toWarehouse,
+                    type: 'transfer',
+                    qty,
+                    note: transferForm.note.trim(),
+                  })
+                  if (!movement) throw new Error('Ürün bulunamadı.')
+                } catch (error) {
+                  toast.error(error instanceof Error ? error.message : 'Transfer kaydedilemedi.')
+                  return
+                } finally {
+                  setTransferring(false)
+                }
 
                 toast.success('Transfer kaydedildi')
                 setTransferOpen(false)
@@ -761,7 +761,7 @@ export function StockPageClient() {
                 })
               }}
             >
-              Transferi Kaydet
+              {transferring ? 'Kaydediliyor…' : 'Transferi Kaydet'}
             </Button>
           </DialogFooter>
         </DialogContent>

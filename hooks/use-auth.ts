@@ -1,14 +1,14 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
-import { api } from '@/lib/api/client'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { api, getSessionSignal, setApiSession } from '@/lib/api/client'
 
 export type DemoUser = {
   id: string
   name: string
   email: string
   role: 'admin' | 'manager' | 'sales'
-  tenantId: string | null
+  tenantId: string
   initials: string
 }
 
@@ -27,25 +27,24 @@ function mapUser(payload: unknown): DemoUser | null {
   }
 
   const raw = payload as Record<string, unknown>
-  if (!raw.id || !raw.email) {
+  const { id, email, tenantId, role } = raw
+  if (
+    typeof id !== 'string' || !id.trim() ||
+    typeof email !== 'string' || !email.trim() ||
+    typeof tenantId !== 'string' || !tenantId.trim() ||
+    (role !== 'admin' && role !== 'manager' && role !== 'sales')
+  ) {
     return null
   }
-
-  const role =
-    raw.role === 'manager'
-      ? 'manager'
-      : raw.role === 'sales'
-        ? 'sales'
-        : 'admin'
 
   const name = String(raw.name ?? 'Demo Kullanici')
 
   return {
-    id: String(raw.id),
+    id,
     name,
-    email: String(raw.email),
+    email,
     role,
-    tenantId: raw.tenantId ? String(raw.tenantId) : null,
+    tenantId,
     initials: toInitials(name),
   }
 }
@@ -53,22 +52,116 @@ function mapUser(payload: unknown): DemoUser | null {
 type AuthState = {
   currentUser: DemoUser | null
   isReady: boolean
+  sessionVersion: number
+  logoutFailed: boolean
 }
 
-let authState: AuthState = {
+const initialState: AuthState = {
   currentUser: null,
   isReady: false,
+  sessionVersion: 0,
+  logoutFailed: false,
 }
 
+const sessionKey = 'erp-lite-session-change'
+const logoutKey = 'erp-lite-logout-unconfirmed'
+let authState = initialState
+let sessionChannel: BroadcastChannel | null = null
 let pendingSessionRequest: Promise<void> | null = null
-const authListeners = new Set<(state: AuthState) => void>()
+const authListeners = new Set<() => void>()
 
-function emitAuth(nextState: AuthState) {
-  authState = nextState
-  authListeners.forEach((listener) => listener(authState))
+function notifyOtherTabs() {
+  try {
+    window.localStorage.setItem(sessionKey, crypto.randomUUID?.() ?? String(Date.now()))
+  } catch {
+    sessionChannel?.postMessage({ logoutFailed: authState.logoutFailed })
+  }
 }
 
-function subscribeAuth(listener: (state: AuthState) => void) {
+function updateSession(
+  currentUser: DemoUser | null,
+  { isReady = true, forceReset = false, logoutFailed = false } = {},
+) {
+  const previous = authState.currentUser
+  const changed = forceReset || previous?.id !== currentUser?.id ||
+    previous?.tenantId !== currentUser?.tenantId || previous?.role !== currentUser?.role
+
+  if (!changed && authState.isReady === isReady && authState.logoutFailed === logoutFailed &&
+      previous?.name === currentUser?.name && previous?.email === currentUser?.email) return
+
+  authState = {
+    currentUser,
+    isReady,
+    logoutFailed,
+    sessionVersion: authState.sessionVersion + (changed ? 1 : 0),
+  }
+  if (changed) {
+    pendingSessionRequest = null
+    setApiSession(currentUser?.tenantId ?? null, currentUser ? endSession : undefined)
+  }
+  authListeners.forEach((listener) => listener())
+}
+
+function markLogoutFailed(failed: boolean) {
+  try {
+    if (failed) {
+      window.localStorage.setItem(logoutKey, '1')
+      return
+    }
+    window.localStorage.removeItem(logoutKey)
+  } catch {
+    // A full or disabled localStorage can still leave valid session cookies.
+  }
+  try {
+    if (failed || hasLogoutCookie()) {
+      document.cookie = `${logoutKey}=1; Path=/; SameSite=Strict; Max-Age=${failed ? 2_592_000 : 0}`
+    }
+  } catch {
+    // Preserve the block in memory even if persistent storage is disabled.
+  }
+}
+
+function hasLogoutCookie() {
+  return document.cookie.split(';').some((cookie) => cookie.trim() === `${logoutKey}=1`)
+}
+
+// A failed logout can leave valid HttpOnly cookies. Never restore them via /me.
+function blockUnconfirmedSession() {
+  let blocked = authState.logoutFailed
+  try {
+    blocked = hasLogoutCookie() || window.localStorage.getItem(logoutKey) === '1'
+  } catch {
+    // Use this tab's state.
+  }
+  if (blocked) updateSession(null, { logoutFailed: true })
+  return blocked
+}
+
+function endSession() {
+  updateSession(null, { forceReset: true })
+  notifyOtherTabs()
+}
+
+async function logout() {
+  const signal = getSessionSignal()
+  try {
+    const result = await api.post<{ success: boolean }>('/auth/logout', {}, AbortSignal.timeout(10_000))
+    if (signal.aborted) return false
+    if (result?.success !== true) throw new Error('Çıkış doğrulanamadı.')
+    markLogoutFailed(false)
+    endSession()
+    return true
+  } catch {
+    if (!signal.aborted) {
+      markLogoutFailed(true)
+      updateSession(null, { logoutFailed: true })
+      notifyOtherTabs()
+    }
+    return false
+  }
+}
+
+function subscribeAuth(listener: () => void) {
   authListeners.add(listener)
   return () => {
     authListeners.delete(listener)
@@ -76,48 +169,82 @@ function subscribeAuth(listener: (state: AuthState) => void) {
 }
 
 async function refreshSession() {
+  if (blockUnconfirmedSession()) return
   if (pendingSessionRequest) {
     return pendingSessionRequest
   }
 
+  const signal = getSessionSignal()
   pendingSessionRequest = api
     .get<unknown>('/auth/me')
     .then((user) => {
-      emitAuth({
-        currentUser: mapUser(user),
-        isReady: true,
-      })
+      if (!signal.aborted && !blockUnconfirmedSession()) updateSession(mapUser(user))
     })
     .catch(() => {
-      emitAuth({
-        currentUser: null,
-        isReady: true,
-      })
+      if (!signal.aborted && !authState.isReady) updateSession(null)
     })
     .finally(() => {
-      pendingSessionRequest = null
+      if (!signal.aborted) pendingSessionRequest = null
     })
 
   return pendingSessionRequest
 }
 
+// Install once at the app root, not once per component consuming useAuth.
+export function useSessionSync() {
+  useEffect(() => {
+    function revalidate() {
+      if ((authState.currentUser || authState.logoutFailed) && document.visibilityState === 'visible') {
+        void refreshSession()
+      }
+    }
+    function syncSession() {
+      updateSession(null, { isReady: false, forceReset: true })
+      void refreshSession()
+    }
+    function onStorage(event: StorageEvent) {
+      if (event.key === sessionKey && !blockUnconfirmedSession()) syncSession()
+    }
+    function onPageShow(event: PageTransitionEvent) {
+      if (event.persisted && !blockUnconfirmedSession()) syncSession()
+    }
+    if (typeof BroadcastChannel !== 'undefined') {
+      sessionChannel = new BroadcastChannel(sessionKey)
+      sessionChannel.onmessage = ({ data }) => {
+        if (data?.logoutFailed) updateSession(null, { logoutFailed: true })
+        else syncSession()
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    window.addEventListener('pageshow', onPageShow)
+    window.addEventListener('focus', revalidate)
+    const timer = window.setInterval(revalidate, 60_000)
+    return () => {
+      sessionChannel?.close()
+      sessionChannel = null
+      window.removeEventListener('storage', onStorage)
+      window.removeEventListener('pageshow', onPageShow)
+      window.removeEventListener('focus', revalidate)
+      window.clearInterval(timer)
+    }
+  }, [])
+}
+
 export function useAuth() {
-  const [state, setState] = useState(authState)
+  const state = useSyncExternalStore(subscribeAuth, () => authState, () => initialState)
 
   useEffect(() => {
-    const unsubscribe = subscribeAuth(setState)
-
     if (!authState.isReady && !pendingSessionRequest) {
       void refreshSession()
     }
-
-    return unsubscribe
   }, [])
 
   return useMemo(
     () => ({
       currentUser: state.currentUser,
       isReady: state.isReady,
+      logoutFailed: state.logoutFailed,
+      sessionVersion: state.sessionVersion,
       isAuthenticated: Boolean(state.currentUser),
       isAdmin: state.currentUser?.role === 'admin',
       isManager: ['admin', 'manager'].includes(state.currentUser?.role ?? ''),
@@ -130,12 +257,15 @@ export function useAuth() {
           })
           const user = mapUser(result.user)
           if (!user) {
+            if (!blockUnconfirmedSession()) endSession()
             return {
               ok: false as const,
               message: 'Oturum bilgisi okunamadi.',
             }
           }
-          emitAuth({ currentUser: user, isReady: true })
+          markLogoutFailed(false)
+          updateSession(user, { forceReset: true })
+          notifyOtherTabs()
           return { ok: true as const, user }
         } catch (error) {
           return {
@@ -145,14 +275,8 @@ export function useAuth() {
           }
         }
       },
-      logout: async () => {
-        try {
-          await api.post('/auth/logout', {})
-        } finally {
-          emitAuth({ currentUser: null, isReady: true })
-        }
-      },
+      logout,
     }),
-    [state.currentUser, state.isReady],
+    [state],
   )
 }

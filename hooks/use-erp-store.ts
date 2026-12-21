@@ -1,24 +1,16 @@
 'use client'
 
 import { useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
-import { api } from '@/lib/api/client'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { api, ApiError, getSessionSignal } from '@/lib/api/client'
 import { useCurrentAccounts } from '@/hooks/queries/use-current-accounts'
 import { useInvoices } from '@/hooks/queries/use-invoices'
 import { useProducts } from '@/hooks/queries/use-products'
 import {
-  accountStatements,
-  currentAccounts as initialCurrentAccounts,
-  defaultStatement,
   type AccountStatementRow,
   type CurrentAccount,
 } from '@/lib/data/accounts'
 import {
-  companies as initialCompanies,
-  contacts as initialContacts,
-  deals as initialDeals,
-  leads as initialLeads,
-  tasks as initialTasks,
   type Company,
   type Contact,
   type Deal,
@@ -30,8 +22,6 @@ import {
   type Transaction,
 } from '@/lib/data/finance'
 import {
-  stockMovements as initialStockMovements,
-  warehouses as initialWarehouses,
   type MovementType,
   type StockMovement,
   type Warehouse,
@@ -44,13 +34,11 @@ import {
 } from '@/lib/data/invoices'
 import {
   getStockStatus,
-  productCategories as initialProductCategories,
   productStatusMeta,
   type Product,
   type ProductStatus,
 } from '@/lib/data/products'
 import {
-  purchases as initialPurchases,
   purchaseStatusMeta,
   purchaseTotals,
   type PurchaseOrder,
@@ -60,7 +48,6 @@ import {
 import {
   quotationStatusMeta,
   quotationTotals,
-  quotations as initialQuotations,
   type Quotation,
   type QuotationLine,
   type QuotationStatus,
@@ -124,34 +111,40 @@ export type SearchResult = {
 
 const initialProducts: Product[] = []
 const initialInvoices: Invoice[] = []
+const initialCurrentAccounts: CurrentAccount[] = []
 
 const initialState: StoreState = {
   hydrated: false,
   error: null,
   products: initialProducts,
-  productCategories: initialProductCategories,
+  productCategories: [],
   invoices: initialInvoices,
-  quotations: initialQuotations,
-  purchases: initialPurchases,
+  quotations: [],
+  purchases: [],
   currentAccounts: initialCurrentAccounts,
-  tasks: initialTasks,
-  stockMovements: initialStockMovements,
-  leads: initialLeads,
-  deals: initialDeals,
-  companies: initialCompanies,
-  contacts: initialContacts,
+  tasks: [],
+  stockMovements: [],
+  leads: [],
+  deals: [],
+  companies: [],
+  contacts: [],
   financeAccounts: [],
   transactions: [],
-  warehouses: initialWarehouses,
+  warehouses: [],
 }
 
 let storeState = initialState
 let pendingRefresh: Promise<void> | null = null
-const listeners = new Set<(state: StoreState) => void>()
+const listeners = new Set<() => void>()
 
 function emit(nextState: StoreState) {
   storeState = nextState
-  listeners.forEach((listener) => listener(storeState))
+  listeners.forEach((listener) => listener())
+}
+
+function resetStore() {
+  pendingRefresh = null
+  emit(initialState)
 }
 
 function setStoreState(nextState: StoreState | ((state: StoreState) => StoreState)) {
@@ -429,11 +422,24 @@ async function requestCollection<T>(
   }
 }
 
-async function refreshStore() {
-  if (pendingRefresh) {
-    return pendingRefresh
+type CollectionName = Exclude<keyof StoreState, 'hydrated' | 'error'>
+
+async function refreshStore(only?: readonly CollectionName[] | 'initial') {
+  const session = getSessionSignal()
+  // A mutation may finish while an earlier snapshot is still loading.
+  while (pendingRefresh) {
+    await pendingRefresh
+    session.throwIfAborted()
+  }
+  function load(key: CollectionName, label: string, path: string, paged = false) {
+    // These three collections already load through React Query on mount.
+    const skip = only === 'initial' ? ['products', 'invoices', 'currentAccounts'].includes(key)
+      : only && !only.includes(key)
+    if (skip) return { ok: false as const, message: undefined }
+    return requestCollection(label, paged ? api.getAll<unknown>(path) : api.get<unknown[]>(path))
   }
 
+  session.addEventListener('abort', resetStore, { once: true })
   pendingRefresh = (async () => {
     const [
       rawProducts,
@@ -452,22 +458,24 @@ async function refreshStore() {
       rawTransactions,
       rawWarehouses,
     ] = await Promise.all([
-      requestCollection('Urunler', api.getAll<unknown>('/products')),
-      requestCollection('Urun kategorileri', api.get<unknown[]>('/products/categories')),
-      requestCollection('Faturalar', api.getAll<unknown>('/invoices')),
-      requestCollection('Teklifler', api.get<unknown[]>('/quotations')),
-      requestCollection('Satin alma', api.get<unknown[]>('/purchase-orders')),
-      requestCollection('Cari hesaplar', api.get<unknown[]>('/current-accounts')),
-      requestCollection('Gorevler', api.get<unknown[]>('/crm/tasks')),
-      requestCollection('Stok hareketleri', api.get<unknown[]>('/stock/movements')),
-      requestCollection('Leads', api.get<unknown[]>('/crm/leads')),
-      requestCollection('Anlasmalar', api.get<unknown[]>('/crm/deals')),
-      requestCollection('Firmalar', api.get<unknown[]>('/crm/companies')),
-      requestCollection('Kontaklar', api.get<unknown[]>('/crm/contacts')),
-      requestCollection('Kasa banka hesaplari', api.get<unknown[]>('/finance/accounts')),
-      requestCollection('Finans hareketleri', api.getAll<unknown>('/finance/transactions')),
-      requestCollection('Depolar', api.get<unknown[]>('/stock/warehouses')),
+      load('products', 'Urunler', '/products', true),
+      load('productCategories', 'Urun kategorileri', '/products/categories'),
+      load('invoices', 'Faturalar', '/invoices', true),
+      load('quotations', 'Teklifler', '/quotations', true),
+      load('purchases', 'Satin alma', '/purchase-orders', true),
+      load('currentAccounts', 'Cari hesaplar', '/current-accounts', true),
+      load('tasks', 'Gorevler', '/crm/tasks'),
+      load('stockMovements', 'Stok hareketleri', '/stock/movements'),
+      load('leads', 'Leads', '/crm/leads'),
+      load('deals', 'Anlasmalar', '/crm/deals'),
+      load('companies', 'Firmalar', '/crm/companies'),
+      load('contacts', 'Kontaklar', '/crm/contacts'),
+      load('financeAccounts', 'Kasa banka hesaplari', '/finance/accounts'),
+      load('transactions', 'Finans hareketleri', '/finance/transactions', true),
+      load('warehouses', 'Depolar', '/stock/warehouses'),
     ])
+
+    if (session.aborted) return
 
     const collectionErrors = [
       rawProducts,
@@ -488,6 +496,7 @@ async function refreshStore() {
     ]
       .filter((result) => !result.ok)
       .map((result) => result.message)
+      .filter(Boolean)
 
     const currentAccounts = rawCurrentAccounts.ok
       ? rawCurrentAccounts.data.map(mapCurrentAccount)
@@ -627,6 +636,7 @@ async function refreshStore() {
     })
   })()
     .catch((error) => {
+      if (session.aborted) return
       setStoreState((current) => ({
         ...current,
         hydrated: true,
@@ -634,13 +644,13 @@ async function refreshStore() {
       }))
     })
     .finally(() => {
-      pendingRefresh = null
+      if (!session.aborted) pendingRefresh = null
     })
 
   return pendingRefresh
 }
 
-function subscribe(listener: (state: StoreState) => void) {
+function subscribe(listener: () => void) {
   listeners.add(listener)
   return () => {
     listeners.delete(listener)
@@ -671,6 +681,7 @@ async function createProductAction(payload: {
     brand: payload.brand,
     unit: payload.unit,
     costPrice: payload.costPrice,
+    openingStock: payload.stock,
     salePrice: payload.salePrice,
     taxRate: payload.taxRate,
     reorderPoint: payload.reorderPoint,
@@ -678,18 +689,7 @@ async function createProductAction(payload: {
     status: payload.status ?? 'active',
   })
 
-  if (payload.stock > 0) {
-    const rawCreated = asRecord(created)
-    await api.post('/stock/movements', {
-      productId: String(rawCreated.id ?? ''),
-      type: 'in',
-      qty: payload.stock,
-      note: 'Acilis stok bakiyesi',
-      unitCost: payload.costPrice,
-    })
-  }
-
-  await refreshStore()
+  await refreshStore(['products', 'productCategories', 'stockMovements'])
   const rawCreated = asRecord(created)
   return (
     storeState.products.find((product) => product.id === String(rawCreated.id ?? '')) ??
@@ -716,20 +716,12 @@ async function updateProductAction(
     reorderPoint: payload.reorderPoint,
     description: payload.description,
     status: payload.status,
+    stockAdjustment: current && payload.stock != null && payload.stock !== current.stock
+      ? { expectedStock: current.stock, newStock: payload.stock }
+      : undefined,
   })
 
-  if (current && payload.stock != null && payload.stock !== current.stock) {
-    const delta = payload.stock - current.stock
-    await api.post('/stock/movements', {
-      productId: id,
-      type: delta > 0 ? 'in' : 'out',
-      qty: Math.abs(delta),
-      note: 'Urun karti stok duzeltmesi',
-      unitCost: payload.costPrice ?? current.costPrice,
-    })
-  }
-
-  await refreshStore()
+  await refreshStore(['products', 'productCategories', 'stockMovements'])
   return storeState.products.find((product) => product.id === id)
 }
 
@@ -740,7 +732,7 @@ async function createProductCategoryAction(name: string) {
   }
 
   await api.post('/products/categories', { name: trimmedName })
-  await refreshStore()
+  await refreshStore(['productCategories'])
   return (
     storeState.productCategories.find((category) => category === trimmedName) ??
     trimmedName
@@ -752,6 +744,7 @@ async function addStockMovementAction(payload: {
   productId?: string
   product?: string
   warehouseId?: string
+  destinationWarehouseId?: string
   warehouse?: string
   type: MovementType
   qty: number
@@ -771,6 +764,7 @@ async function addStockMovementAction(payload: {
   const movement = await api.post<unknown>('/stock/movements', {
     productId: product.id,
     warehouseId: payload.warehouseId,
+    destinationWarehouseId: payload.destinationWarehouseId,
     barcode: payload.barcode,
     type: payload.type,
     qty: payload.qty,
@@ -778,7 +772,7 @@ async function addStockMovementAction(payload: {
     unitCost: product.costPrice,
   })
 
-  await refreshStore()
+  await refreshStore(['stockMovements'])
   const rawMovement = asRecord(movement)
   return mapMovement({
     ...rawMovement,
@@ -815,7 +809,7 @@ async function createQuotationAction(payload: {
     })),
   })
 
-  await refreshStore()
+  await refreshStore(['quotations'])
   return storeState.quotations.find((quotation) => quotation.id === created.id)
 }
 
@@ -853,7 +847,7 @@ async function updateQuotationAction(
   }
 
   await api.put(`/quotations/${id}`, requestBody)
-  await refreshStore()
+  await refreshStore(['quotations'])
   return storeState.quotations.find((quotation) => quotation.id === id) ?? null
 }
 
@@ -863,7 +857,7 @@ async function updateQuotationStatusAction(id: string, status: QuotationStatus) 
 
 async function convertQuotationToInvoiceAction(quotationId: string) {
   const result = await api.post<{ invoiceId: string }>(`/quotations/${quotationId}/convert-to-invoice`, {})
-  await refreshStore()
+  await refreshStore(['quotations', 'invoices', 'stockMovements'])
   return storeState.invoices.find((invoice) => invoice.id === result.invoiceId) ?? null
 }
 
@@ -894,7 +888,7 @@ async function createInvoiceAction(payload: {
     })),
   })
 
-  await refreshStore()
+  await refreshStore(['invoices', 'stockMovements'])
   return storeState.invoices.find((invoice) => invoice.id === created.id)
 }
 
@@ -928,13 +922,13 @@ async function updateInvoiceAction(
     })),
   })
 
-  await refreshStore()
+  await refreshStore(['invoices', 'stockMovements'])
   return storeState.invoices.find((invoice) => invoice.id === id) ?? null
 }
 
 async function updateInvoiceStatusAction(id: string, status: Invoice['status']) {
   await api.put(`/invoices/${id}/status`, { status })
-  await refreshStore()
+  await refreshStore(['invoices', 'stockMovements', 'financeAccounts', 'transactions'])
   return storeState.invoices.find((invoice) => invoice.id === id) ?? null
 }
 
@@ -964,7 +958,7 @@ async function createPurchaseOrderAction(payload: {
     })),
   })
 
-  await refreshStore()
+  await refreshStore(['purchases', 'stockMovements'])
   return storeState.purchases.find((purchase) => purchase.id === created.id)
 }
 
@@ -976,7 +970,7 @@ async function updatePurchaseOrderAction(
     await api.put(`/purchase-orders/${id}/status`, { status: payload.status })
   }
 
-  await refreshStore()
+  await refreshStore(['purchases'])
   return storeState.purchases.find((purchase) => purchase.id === id)
 }
 
@@ -985,11 +979,11 @@ async function receivePurchaseOrderAction(
   lines: Array<{ lineId: string; receivedQty: number }>,
 ) {
   await api.post(`/purchase-orders/${id}/receive`, { lines })
-  await refreshStore()
+  await refreshStore(['purchases', 'stockMovements'])
   return storeState.purchases.find((purchase) => purchase.id === id) ?? null
 }
 
-async function createCurrentAccountAction(payload: Omit<CurrentAccount, 'id'>) {
+async function createCurrentAccountAction(payload: Omit<CurrentAccount, 'id' | 'balance'> & { balance?: 0 }) {
   const account = await api.post<CurrentAccount>('/current-accounts', {
     name: payload.name,
     type: payload.type,
@@ -999,33 +993,15 @@ async function createCurrentAccountAction(payload: Omit<CurrentAccount, 'id'>) {
     email: payload.email,
     creditLimit: payload.creditLimit,
   })
-  const id = account.id
 
-  if (payload.balance !== 0) {
-    const defaultAccount = storeState.financeAccounts.find((account) => account.type === 'bank')
-    if (defaultAccount) {
-      await api.post('/finance/transactions', {
-        date: new Date().toISOString().slice(0, 10),
-        description: `${payload.name} - Acilis bakiyesi`,
-        category: 'Acilis',
-        financeAccountId: defaultAccount.id,
-        type: payload.balance > 0 ? 'income' : 'expense',
-        amount: Math.abs(payload.balance),
-        currentAccountId: id,
-      })
-    }
-  }
-
-  await refreshStore()
-  return storeState.currentAccounts.find((account) => account.id === id)!
+  await refreshStore(['currentAccounts'])
+  return storeState.currentAccounts.find((row) => row.id === account.id) ?? mapCurrentAccount(account)
 }
 
 async function updateCurrentAccountAction(
   id: string,
-  payload: Partial<Omit<CurrentAccount, 'id'>>,
+  payload: Partial<Omit<CurrentAccount, 'id' | 'balance'>>,
 ) {
-  const current = storeState.currentAccounts.find((account) => account.id === id)
-
   await api.put(`/current-accounts/${id}`, {
     name: payload.name,
     type: payload.type,
@@ -1036,29 +1012,13 @@ async function updateCurrentAccountAction(
     creditLimit: payload.creditLimit,
   })
 
-  if (current && payload.balance != null && payload.balance !== current.balance) {
-    const delta = payload.balance - current.balance
-    const defaultAccount = storeState.financeAccounts.find((account) => account.type === 'bank')
-    if (defaultAccount) {
-      await api.post('/finance/transactions', {
-        date: new Date().toISOString().slice(0, 10),
-        description: `${payload.name ?? current.name} - Bakiye duzeltmesi`,
-        category: 'Duzeltme',
-        financeAccountId: defaultAccount.id,
-        type: delta > 0 ? 'income' : 'expense',
-        amount: Math.abs(delta),
-        currentAccountId: id,
-      })
-    }
-  }
-
-  await refreshStore()
+  await refreshStore(['currentAccounts'])
   return storeState.currentAccounts.find((account) => account.id === id)
 }
 
 async function deleteCurrentAccountAction(id: string) {
   await api.delete(`/current-accounts/${id}`)
-  await refreshStore()
+  await refreshStore(['currentAccounts'])
 }
 
 async function createTransactionAction(payload: {
@@ -1080,7 +1040,7 @@ async function createTransactionAction(payload: {
     currentAccountId: payload.currentAccountId ?? undefined,
   })
 
-  await refreshStore()
+  await refreshStore(['transactions', 'financeAccounts'])
   return storeState.transactions[0] ?? null
 }
 
@@ -1093,7 +1053,7 @@ async function createTaskAction(payload: Omit<Task, 'id' | 'done'> & { done?: bo
     owner: payload.owner,
     done: payload.done ?? false,
   })
-  await refreshStore()
+  await refreshStore(['tasks'])
   const rawCreated = asRecord(createdTask)
   return (
     storeState.tasks.find((task) => task.id === String(rawCreated.id ?? '')) ??
@@ -1103,13 +1063,13 @@ async function createTaskAction(payload: Omit<Task, 'id' | 'done'> & { done?: bo
 
 async function toggleTaskAction(id: string) {
   await api.patch(`/crm/tasks/${id}/toggle`, {})
-  await refreshStore()
+  await refreshStore(['tasks'])
   return storeState.tasks.find((task) => task.id === id)
 }
 
 async function deleteTaskAction(id: string) {
   await api.delete(`/crm/tasks/${id}`)
-  await refreshStore()
+  await refreshStore(['tasks'])
 }
 
 function getStatementByAccountId(
@@ -1119,10 +1079,6 @@ function getStatementByAccountId(
   const accountTransactions = transactions
     .filter((transaction) => transaction.currentAccountId === accountId)
     .sort((a, b) => a.date.localeCompare(b.date))
-
-  if (!accountTransactions.length) {
-    return accountStatements[accountId] ?? defaultStatement
-  }
 
   let balance = 0
   return accountTransactions.map<AccountStatementRow>((transaction) => {
@@ -1141,7 +1097,8 @@ function getStatementByAccountId(
 }
 
 export function useErpCollections() {
-  const [state, setState] = useState(storeState)
+  const state = useSyncExternalStore(subscribe, () => storeState, () => initialState)
+  const session = getSessionSignal()
   const queryClient = useQueryClient()
   const { data: queryProducts = initialProducts, isLoading: productsLoading } = useProducts()
   const { data: queryInvoices = initialInvoices, isLoading: invoicesLoading } = useInvoices()
@@ -1150,15 +1107,14 @@ export function useErpCollections() {
     isLoading: currentAccountsLoading,
   } = useCurrentAccounts()
 
-  useEffect(() => subscribe(setState), [])
-
   useEffect(() => {
-    if (!storeState.hydrated && !pendingRefresh) {
-      void refreshStore()
+    if (!session.aborted && !storeState.hydrated && !pendingRefresh) {
+      void refreshStore('initial')
     }
-  }, [])
+  }, [session])
 
   useEffect(() => {
+    if (session.aborted) return
     setStoreState((current) => ({
       ...current,
       products: queryProducts,
@@ -1169,6 +1125,7 @@ export function useErpCollections() {
         (!productsLoading && !invoicesLoading && !currentAccountsLoading),
     }))
   }, [
+    session,
     queryCurrentAccounts,
     queryInvoices,
     queryProducts,
@@ -1198,10 +1155,28 @@ export function useErpCollections() {
     ],
   )
 
-  return useMemo(
-    () => ({
+  return useMemo(() => {
+    async function withStockRefresh<T>(action: () => Promise<T>): Promise<T> {
+      session.throwIfAborted()
+      try {
+        const result = await action()
+        session.throwIfAborted()
+        await queryClient.invalidateQueries({ queryKey: ['products'] })
+        return result
+      } catch (error) {
+        if (!session.aborted && error instanceof ApiError && error.status === 409) {
+          await Promise.all([
+            refreshStore(['stockMovements', 'purchases']),
+            queryClient.invalidateQueries({ queryKey: ['products'] }),
+          ])
+        }
+        throw error
+      }
+    }
+
+    return {
       ...mergedState,
-      refresh: refreshStore,
+      refresh: () => refreshStore(),
       getProductById: (id: string) =>
         mergedState.products.find((product) => product.id === id),
       getInvoiceById: (id: string) =>
@@ -1214,22 +1189,13 @@ export function useErpCollections() {
         mergedState.currentAccounts.find((account) => account.id === id),
       getStatementByAccountId: (accountId: string) =>
         getStatementByAccountId(mergedState.transactions, accountId),
-      createProduct: async (...args: Parameters<typeof createProductAction>) => {
-        const result = await createProductAction(...args)
-        await queryClient.invalidateQueries({ queryKey: ['products'] })
-        return result
-      },
+      createProduct: (...args: Parameters<typeof createProductAction>) =>
+        withStockRefresh(() => createProductAction(...args)),
       createProductCategory: createProductCategoryAction,
-      updateProduct: async (...args: Parameters<typeof updateProductAction>) => {
-        const result = await updateProductAction(...args)
-        await queryClient.invalidateQueries({ queryKey: ['products'] })
-        return result
-      },
-      addStockMovement: async (...args: Parameters<typeof addStockMovementAction>) => {
-        const result = await addStockMovementAction(...args)
-        await queryClient.invalidateQueries({ queryKey: ['products'] })
-        return result
-      },
+      updateProduct: (...args: Parameters<typeof updateProductAction>) =>
+        withStockRefresh(() => updateProductAction(...args)),
+      addStockMovement: (...args: Parameters<typeof addStockMovementAction>) =>
+        withStockRefresh(() => addStockMovementAction(...args)),
       createInvoice: async (...args: Parameters<typeof createInvoiceAction>) => {
         const result = await createInvoiceAction(...args)
         await Promise.all([
@@ -1252,6 +1218,7 @@ export function useErpCollections() {
         const result = await updateInvoiceStatusAction(...args)
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ['invoices'] }),
+          queryClient.invalidateQueries({ queryKey: ['products'] }),
           queryClient.invalidateQueries({ queryKey: ['current-accounts'] }),
         ])
         return result
@@ -1266,16 +1233,16 @@ export function useErpCollections() {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ['invoices'] }),
           queryClient.invalidateQueries({ queryKey: ['products'] }),
+          queryClient.invalidateQueries({ queryKey: ['current-accounts'] }),
         ])
         return result
       },
-      createPurchaseOrder: createPurchaseOrderAction,
-      updatePurchaseOrder: updatePurchaseOrderAction,
-      receivePurchaseOrder: async (...args: Parameters<typeof receivePurchaseOrderAction>) => {
-        const result = await receivePurchaseOrderAction(...args)
-        await queryClient.invalidateQueries({ queryKey: ['products'] })
-        return result
-      },
+      createPurchaseOrder: (...args: Parameters<typeof createPurchaseOrderAction>) =>
+        withStockRefresh(() => createPurchaseOrderAction(...args)),
+      updatePurchaseOrder: (...args: Parameters<typeof updatePurchaseOrderAction>) =>
+        withStockRefresh(() => updatePurchaseOrderAction(...args)),
+      receivePurchaseOrder: (...args: Parameters<typeof receivePurchaseOrderAction>) =>
+        withStockRefresh(() => receivePurchaseOrderAction(...args)),
       createCurrentAccount: async (...args: Parameters<typeof createCurrentAccountAction>) => {
         const result = await createCurrentAccountAction(...args)
         await queryClient.invalidateQueries({ queryKey: ['current-accounts'] })
@@ -1291,13 +1258,16 @@ export function useErpCollections() {
         await queryClient.invalidateQueries({ queryKey: ['current-accounts'] })
         return result
       },
-      createTransaction: createTransactionAction,
+      createTransaction: async (...args: Parameters<typeof createTransactionAction>) => {
+        const result = await createTransactionAction(...args)
+        await queryClient.invalidateQueries({ queryKey: ['current-accounts'] })
+        return result
+      },
       createTask: createTaskAction,
       toggleTask: toggleTaskAction,
       deleteTask: deleteTaskAction,
-    }),
-    [mergedState, queryClient],
-  )
+    }
+  }, [mergedState, queryClient, session])
 }
 
 export function useErpSearchResults(query: string) {

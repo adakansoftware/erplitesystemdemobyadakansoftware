@@ -2,35 +2,49 @@ import { Hono } from 'hono'
 import { and, eq, ilike, inArray, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../db/client'
-import { currentAccounts, products, purchaseOrderLines, purchaseOrders, warehouses } from '../db/schema'
+import { requireActiveAccount } from '../lib/account'
+import { products, purchaseOrderLines, purchaseOrders, warehouses } from '../db/schema'
 import { invalidate, tenantCachePattern } from '../lib/cache'
 import { eventBus } from '../lib/event-bus'
 import { insertWithGeneratedId, nextDocumentId } from '../lib/ids'
+import { positiveQuantity, price, stockQuantity, taxRate } from '../lib/inventory'
 import { createStockInForPurchaseOrder } from '../lib/rules'
 import { created, fail, ok } from '../lib/http'
 import { requireRole } from '../middleware/auth'
 import { validate } from '../middleware/validate'
 
+const purchaseStatus = z.enum(['draft','ordered','partial','received','cancelled'])
+const referenceId = z.string().trim().min(1).max(20).nullish()
 const lineSchema = z.object({
   id: z.string().optional(),
-  productId: z.string().optional().nullable(),
-  product: z.string(),
-  quantity: z.coerce.number(),
-  unitPrice: z.coerce.number(),
-  taxRate: z.coerce.number().default(20),
-  receivedQty: z.coerce.number().optional(),
+  productId: referenceId,
+  product: z.string().trim().min(1).max(255),
+  quantity: positiveQuantity,
+  unitPrice: price,
+  taxRate: taxRate.default(20),
+  receivedQty: stockQuantity.optional(),
 })
 
 const purchaseSchema = z.object({
-  currentAccountId: z.string().optional().nullable(),
-  supplier: z.string(),
-  orderDate: z.string(),
-  expectedDate: z.string().optional().nullable(),
-  status: z.string().default('draft'),
+  currentAccountId: referenceId,
+  supplier: z.string().trim().min(1).max(255),
+  orderDate: z.iso.date(),
+  expectedDate: z.union([z.iso.date(), z.literal('').transform(() => null)]).nullish(),
+  status: purchaseStatus.default('draft'),
   note: z.string().optional().nullable(),
-  warehouseId: z.string().optional().nullable(),
-  lines: z.array(lineSchema).min(1),
+  warehouseId: referenceId,
+  lines: z.array(lineSchema).min(1).max(500),
 })
+
+const receiptSchema = z.object({
+  lines: z.array(z.object({ lineId: z.string().trim().min(1), receivedQty: stockQuantity })).max(500),
+})
+
+async function notifyReceipt(id: string, tenantId: string, userId?: string) {
+  await invalidate(tenantCachePattern('products:list', tenantId))
+  await invalidate(tenantCachePattern('stock:summary', tenantId))
+  eventBus.emit('purchase.received', { purchaseId: id, userId })
+}
 
 export const purchaseOrdersRoutes = new Hono()
 
@@ -116,19 +130,24 @@ purchaseOrdersRoutes.get('/:id', async (c) => {
   })
 })
 
-purchaseOrdersRoutes.post('/', validate(purchaseSchema), async (c) => {
+purchaseOrdersRoutes.post('/', requireRole('admin', 'manager'), validate(purchaseSchema), async (c) => {
   const body = c.get('validatedBody') as z.infer<typeof purchaseSchema>
   const tenantId = c.get('tenantId')
-  if (tenantId && body.currentAccountId) {
-    const [account] = await db
-      .select({ id: currentAccounts.id })
-      .from(currentAccounts)
-      .where(and(eq(currentAccounts.id, body.currentAccountId), eq(currentAccounts.tenantId, tenantId)))
-    if (!account) {
-      return fail(c, 404, 'Current account not found')
-    }
+  if (!tenantId) return fail(c, 403, 'İşletme gerekli.')
+  const userId = c.get('user')?.id
+  const lines = body.lines.map(line => ({
+    ...line,
+    receivedQty: line.receivedQty ?? (body.status === 'received' ? line.quantity : 0),
+  }))
+  const hasReceipt = lines.some(line => line.receivedQty > 0)
+  const receiptStatus = lines.every(line => line.receivedQty === line.quantity)
+    ? 'received'
+    : hasReceipt ? 'partial' : null
+  if (lines.some(line => line.receivedQty > line.quantity) ||
+    (receiptStatus ? body.status !== receiptStatus : ['partial', 'received'].includes(body.status))) {
+    return fail(c, 422, 'Invalid received quantities')
   }
-  if (tenantId && body.warehouseId) {
+  if (body.warehouseId) {
     const [warehouse] = await db
       .select({ id: warehouses.id })
       .from(warehouses)
@@ -137,15 +156,13 @@ purchaseOrdersRoutes.post('/', validate(purchaseSchema), async (c) => {
       return fail(c, 404, 'Warehouse not found')
     }
   }
-  for (const line of body.lines) {
-    if (!tenantId || !line.productId) {
-      continue
-    }
-    const [product] = await db
+  const productIds = [...new Set(lines.flatMap(line => line.productId ? [line.productId] : []))]
+  if (productIds.length) {
+    const matches = await db
       .select({ id: products.id })
       .from(products)
-      .where(and(eq(products.id, line.productId), eq(products.tenantId, tenantId)))
-    if (!product) {
+      .where(and(inArray(products.id, productIds), eq(products.tenantId, tenantId)))
+    if (matches.length !== productIds.length) {
       return fail(c, 404, 'Product not found')
     }
   }
@@ -156,10 +173,12 @@ purchaseOrdersRoutes.post('/', validate(purchaseSchema), async (c) => {
         .from(purchaseOrders)
         .where(tenantId ? eq(purchaseOrders.tenantId, tenantId) : undefined)).map((item) => item.id),
     (ids) => nextDocumentId(ids, 'SPA', tenantId),
-    (nextId) =>
-      db.insert(purchaseOrders).values({
+    (nextId) => db.transaction(async (tx) => {
+      await requireActiveAccount(tx, tenantId, body.currentAccountId)
+      await tx.insert(purchaseOrders).values({
         id: nextId,
         tenantId,
+        createdBy: userId,
         currentAccountId: body.currentAccountId,
         supplier: body.supplier,
         orderDate: body.orderDate,
@@ -167,110 +186,99 @@ purchaseOrdersRoutes.post('/', validate(purchaseSchema), async (c) => {
         status: body.status,
         note: body.note,
         warehouseId: body.warehouseId,
-      }),
+      })
+      await tx.insert(purchaseOrderLines).values(
+        lines.map((line, index) => ({
+          purchaseOrderId: nextId,
+          productId: line.productId,
+          product: line.product,
+          quantity: String(line.quantity),
+          unitPrice: String(line.unitPrice),
+          taxRate: String(line.taxRate),
+          receivedQty: String(line.receivedQty),
+          lineOrder: index,
+        })),
+      )
+      if (hasReceipt) await createStockInForPurchaseOrder(nextId, userId, tx)
+    }),
   )
-  await db.insert(purchaseOrderLines).values(
-    body.lines.map((line, index) => ({
-      purchaseOrderId: id,
-      productId: line.productId,
-      product: line.product,
-      quantity: String(line.quantity),
-      unitPrice: String(line.unitPrice),
-      taxRate: String(line.taxRate),
-      receivedQty: String(line.receivedQty ?? 0),
-      lineOrder: index,
-    })),
-  )
+  if (hasReceipt) await notifyReceipt(id, tenantId, userId)
   return created(c, { id })
 })
 
-purchaseOrdersRoutes.put('/:id/status', requireRole('admin', 'manager'), validate(z.object({ status: z.string() })), async (c) => {
+purchaseOrdersRoutes.put('/:id/status', requireRole('admin', 'manager'), validate(z.object({ status: purchaseStatus })), async (c) => {
   const id = c.req.param('id')
-  const body = c.get('validatedBody') as { status: string }
+  const { status } = c.get('validatedBody') as { status: string }
   const tenantId = c.get('tenantId')
-  const [purchaseOrder] = await db
-    .select()
-    .from(purchaseOrders)
-    .where(
-      and(
-        eq(purchaseOrders.id, id),
-        ...(tenantId ? [eq(purchaseOrders.tenantId, tenantId)] : []),
-      ),
-    )
-  if (!purchaseOrder) {
-    return fail(c, 404, 'Purchase order not found')
-  }
-  await db
-    .update(purchaseOrders)
-    .set({ status: body.status, updatedAt: new Date() })
-    .where(
-      and(
-        eq(purchaseOrders.id, id),
-        ...(tenantId ? [eq(purchaseOrders.tenantId, tenantId)] : []),
-      ),
-    )
-  return ok(c, { id, status: body.status })
+  if (!tenantId) return fail(c, 403, 'İşletme gerekli.')
+  const where = and(eq(purchaseOrders.id, id), eq(purchaseOrders.tenantId, tenantId))
+  return db.transaction(async tx => {
+    const [order] = await tx.select().from(purchaseOrders).where(where).for('update')
+    if (!order) return fail(c, 404, 'Purchase order not found')
+    if (order.status === status) return ok(c, { id, status })
+    const receiptStates = ['partial', 'received']
+    if (receiptStates.includes(status) || receiptStates.includes(order.status)) {
+      return fail(c, 409, 'Teslim durumu yalnızca mal kabul işlemiyle değişebilir.')
+    }
+    await tx.update(purchaseOrders).set({ status, updatedAt: new Date() }).where(where)
+    return ok(c, { id, status })
+  })
 })
 
-purchaseOrdersRoutes.post('/:id/receive', requireRole('admin', 'manager'), validate(z.object({
-  lines: z.array(z.object({ lineId: z.string(), receivedQty: z.coerce.number() })),
-})), async (c) => {
+purchaseOrdersRoutes.post('/:id/receive', requireRole('admin', 'manager'), validate(receiptSchema), async (c) => {
   const id = c.req.param('id')
-  const body = c.get('validatedBody') as { lines: Array<{ lineId: string; receivedQty: number }> }
+  const { lines } = c.get('validatedBody') as z.infer<typeof receiptSchema>
   const tenantId = c.get('tenantId')
-  const [purchaseOrder] = await db
-    .select()
-    .from(purchaseOrders)
-    .where(
-      and(
-        eq(purchaseOrders.id, id),
-        ...(tenantId ? [eq(purchaseOrders.tenantId, tenantId)] : []),
-      ),
-    )
-  if (!purchaseOrder) {
-    return fail(c, 404, 'Purchase order not found')
-  }
-  const existingLines = await db
-    .select()
-    .from(purchaseOrderLines)
-    .where(eq(purchaseOrderLines.purchaseOrderId, id))
-  const allowedLineIds = new Set(existingLines.map((line) => line.id))
-
-  if (body.lines.some((line) => !allowedLineIds.has(line.lineId))) {
-    return fail(c, 404, 'Purchase order line not found')
-  }
-
-  const fullyReceived = existingLines.every((line) => {
-    const payload = body.lines.find((item) => item.lineId === line.id)
-    return payload && payload.receivedQty >= Number(line.quantity)
-  })
-
-  const userId = (c.get('user') as { id?: string } | undefined)?.id
-  await db.transaction(async (tx) => {
-    for (const line of body.lines) {
-      await tx
-        .update(purchaseOrderLines)
-        .set({ receivedQty: String(line.receivedQty) })
-        .where(eq(purchaseOrderLines.id, line.lineId))
+  if (!tenantId) return fail(c, 403, 'İşletme gerekli.')
+  const userId = c.get('user')?.id
+  const where = and(eq(purchaseOrders.id, id), eq(purchaseOrders.tenantId, tenantId))
+  const result = await db.transaction(async tx => {
+    // Receipts are cumulative. Serialize reads as well as writes for the same order.
+    const [order] = await tx.select().from(purchaseOrders).where(where).for('update')
+    if (!order) return { error: 'Purchase order not found', code: 404 as const }
+    if (order.status === 'cancelled') {
+      return { error: 'İptal edilen sipariş teslim alınamaz.', code: 409 as const }
     }
-
-    await tx
-      .update(purchaseOrders)
-      .set({ status: fullyReceived ? 'received' : 'partial', updatedAt: new Date() })
-      .where(
-        and(
-          eq(purchaseOrders.id, id),
-          ...(tenantId ? [eq(purchaseOrders.tenantId, tenantId)] : []),
-        ),
-      )
-
+    const requested = new Map(lines.map(line => [line.lineId, line.receivedQty]))
+    if (!lines.length || requested.size !== lines.length) {
+      return { error: 'Invalid received quantities', code: 422 as const }
+    }
+    const existing = await tx.select().from(purchaseOrderLines)
+      .where(eq(purchaseOrderLines.purchaseOrderId, id))
+    const byId = new Map(existing.map(line => [line.id, line]))
+    const changes = []
+    for (const line of lines) {
+      const previous = byId.get(line.lineId)
+      if (!previous) return { error: 'Purchase order line not found', code: 404 as const }
+      const current = Number(previous.receivedQty ?? 0)
+      if (line.receivedQty > Number(previous.quantity)) {
+        return { error: 'Invalid received quantities', code: 422 as const }
+      }
+      if (line.receivedQty < current) {
+        return { error: 'Teslim miktarı azaltılamaz. Siparişi yenileyin.', code: 409 as const }
+      }
+      if (line.receivedQty > current) changes.push(line)
+    }
+    if (!changes.length) {
+      if (order.status === 'partial' || order.status === 'received') {
+        return { status: order.status, changed: false }
+      }
+      return { error: 'Invalid received quantities', code: 422 as const }
+    }
+    const fullyReceived = existing.every(line =>
+      (requested.get(line.id) ?? Number(line.receivedQty ?? 0)) === Number(line.quantity),
+    )
+    const status = fullyReceived ? 'received' : 'partial'
+    for (const line of changes) {
+      await tx.update(purchaseOrderLines)
+        .set({ receivedQty: String(line.receivedQty) })
+        .where(and(eq(purchaseOrderLines.purchaseOrderId, id), eq(purchaseOrderLines.id, line.lineId)))
+    }
+    await tx.update(purchaseOrders).set({ status, updatedAt: new Date() }).where(where)
     await createStockInForPurchaseOrder(id, userId, tx)
+    return { status, changed: true }
   })
-  await invalidate(tenantCachePattern('products:list', tenantId))
-  await invalidate(tenantCachePattern('stock:summary', tenantId))
-  eventBus.emit('purchase.received', {
-    purchaseId: id,
-    userId: (c.get('user') as { id?: string } | undefined)?.id,
-  })
-  return ok(c, { id, status: fullyReceived ? 'received' : 'partial' })
+  if (result.code) return fail(c, result.code, result.error)
+  if (result.changed) await notifyReceipt(id, tenantId, userId)
+  return ok(c, { id, status: result.status })
 })

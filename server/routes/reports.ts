@@ -1,8 +1,9 @@
 import { Hono } from 'hono'
-import { eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import {
   deals,
+  financeAccounts,
   invoiceLines,
   invoices,
   leads,
@@ -11,38 +12,45 @@ import {
   transactions,
 } from '../db/schema'
 import { cached, tenantCacheKey } from '../lib/cache'
-import { ok } from '../lib/http'
+import { fail, ok } from '../lib/http'
 import { toNumber } from '../lib/serializers'
+
+function reportMonths(period = 'month') {
+  switch (period) {
+    case 'month': return 1
+    case 'quarter': return 3
+    case 'year': return 12
+    case 'all': return 0
+    default: return null
+  }
+}
 
 export const reportsRoutes = new Hono()
 
 reportsRoutes.get('/sales-summary', async (c) => {
   const tenantId = c.get('tenantId')
+  if (!tenantId) return fail(c, 403, 'Tenant scope required')
   const period = c.req.query('period') ?? 'month'
+  const months = reportMonths(period)
+  if (months === null) return fail(c, 400, 'Invalid reporting period')
   const data = await cached(
     tenantCacheKey('reports:sales', tenantId, period),
     300,
     async () => {
-      const invoiceItems = await db
-        .select()
-        .from(invoices)
-        .where(tenantId ? eq(invoices.tenantId, tenantId) : undefined)
-      const lineItems = invoiceItems.length
-        ? await db
-            .select()
-            .from(invoiceLines)
-            .where(inArray(invoiceLines.invoiceId, invoiceItems.map((item) => item.id)))
-        : []
-      const totalRevenue = lineItems.reduce((sum, line) => {
-        const base = toNumber(line.quantity) * toNumber(line.unitPrice)
-        return sum + base + base * (toNumber(line.taxRate) / 100)
-      }, 0)
-
-      return {
-        totalRevenue,
-        invoiceCount: invoiceItems.length,
-        avgOrderValue: invoiceItems.length ? totalRevenue / invoiceItems.length : 0,
-      }
+      const start = sql`(select max(issue_date) from ${invoices} where tenant_id = ${tenantId}) - make_interval(months => ${months}::int)`
+      const totals = db.select({
+        id: invoices.id,
+        amount: sql<string>`round(sum(${invoiceLines.quantity} * ${invoiceLines.unitPrice} * (1 + ${invoiceLines.taxRate} / 100)), 2)`.as('amount'),
+      }).from(invoices).innerJoin(invoiceLines, eq(invoiceLines.invoiceId, invoices.id))
+        .where(and(eq(invoices.tenantId, tenantId), inArray(invoices.status, ['sent', 'paid', 'overdue']),
+          months ? sql`${invoices.issueDate} >= ${start}` : undefined))
+        .groupBy(invoices.id).as('totals')
+      const [summary] = await db.select({
+        totalRevenue: sql<number>`coalesce(sum(${totals.amount}), 0)`.mapWith(Number),
+        invoiceCount: sql<number>`count(*)`.mapWith(Number),
+        avgOrderValue: sql<number>`coalesce(round(avg(${totals.amount}), 2), 0)`.mapWith(Number),
+      }).from(totals)
+      return summary
     },
   )
   return ok(c, data)
@@ -73,27 +81,29 @@ reportsRoutes.get('/stock-value', async (c) => {
 
 reportsRoutes.get('/cash-flow', async (c) => {
   const tenantId = c.get('tenantId')
+  if (!tenantId) return fail(c, 403, 'Tenant scope required')
   const period = c.req.query('period') ?? 'month'
+  const months = reportMonths(period)
+  if (months === null) return fail(c, 400, 'Invalid reporting period')
   const data = await cached(
     tenantCacheKey('reports:cashflow', tenantId, period),
     300,
     async () => {
-      const items = await db
-        .select()
-        .from(transactions)
-        .where(tenantId ? eq(transactions.tenantId, tenantId) : undefined)
-
-      const dailySeries = items.map((item) => ({
-        date: item.date,
-        income: item.type === 'income' ? toNumber(item.amount) : 0,
-        expense: item.type === 'expense' ? toNumber(item.amount) : 0,
-        net: item.type === 'income' ? toNumber(item.amount) : -toNumber(item.amount),
-      }))
-
+      const start = sql`(select max(date) from ${transactions} where tenant_id = ${tenantId}) - make_interval(months => ${months}::int)`
+      const rows = await db.select({
+        date: transactions.date,
+        income: sql<number>`coalesce(sum(${transactions.amount}) filter (where ${transactions.type} = 'income'), 0) * 100`.mapWith(Number),
+        expense: sql<number>`coalesce(sum(${transactions.amount}) filter (where ${transactions.type} = 'expense'), 0) * 100`.mapWith(Number),
+      }).from(transactions).innerJoin(financeAccounts, eq(financeAccounts.id, transactions.financeAccountId))
+        .where(and(eq(transactions.tenantId, tenantId), eq(financeAccounts.tenantId, tenantId),
+          eq(financeAccounts.currency, 'TRY'), months ? sql`${transactions.date} >= ${start}` : undefined))
+        .groupBy(transactions.date).orderBy(transactions.date)
       return {
-        dailySeries,
-        totalIncome: dailySeries.reduce((sum, item) => sum + item.income, 0),
-        totalExpense: dailySeries.reduce((sum, item) => sum + item.expense, 0),
+        dailySeries: rows.map(({ date, income, expense }) => ({
+          date, income: income / 100, expense: expense / 100, net: (income - expense) / 100,
+        })),
+        totalIncome: rows.reduce((sum, row) => sum + row.income, 0) / 100,
+        totalExpense: rows.reduce((sum, row) => sum + row.expense, 0) / 100,
       }
     },
   )

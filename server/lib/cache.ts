@@ -36,10 +36,14 @@ export async function invalidate(pattern: string) {
   if (!redis) return
 
   try {
-    const keys = await redis.keys(pattern)
-    if (keys.length) {
-      await redis.del(...keys)
-    }
+    // Keys without pagination or filters do not have a trailing separator.
+    if (pattern.endsWith(':*')) await redis.del(pattern.slice(0, -2))
+    let cursor = '0'
+    do {
+      const [next, keys] = await redis.scan(cursor, 'MATCH', pattern, 'COUNT', 200)
+      if (keys.length) await redis.del(...keys)
+      cursor = next
+    } while (cursor !== '0')
   } catch (error) {
     logger.error('Cache invalidation failed', error)
   }

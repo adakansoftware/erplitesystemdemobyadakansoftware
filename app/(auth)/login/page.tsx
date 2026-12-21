@@ -10,12 +10,13 @@ import { useAuth } from '@/hooks/use-auth'
 
 export default function LoginPage() {
   const router = useRouter()
-  const { currentUser, isReady, login } = useAuth()
+  const { currentUser, isReady, login, logout, logoutFailed } = useAuth()
   const [tenantSlug, setTenantSlug] = useState('demo')
-  const [email, setEmail] = useState('admin@demo.com')
+  const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
 
   const [pending, setPending] = useState(false)
+  const [retrying, setRetrying] = useState(false)
 
   useEffect(() => {
     if (isReady && currentUser) {
@@ -24,7 +25,7 @@ export default function LoginPage() {
   }, [currentUser, isReady, router])
 
   async function handleLogin() {
-    if (pending) return
+    if (pending || retrying) return
     setPending(true)
     try {
       const result = await login(tenantSlug.trim(), email.trim(), password)
@@ -37,6 +38,17 @@ export default function LoginPage() {
       toast.error('Bağlantı kurulamadı. Tekrar deneyin.')
     } finally {
       setPending(false)
+    }
+  }
+
+  async function retryLogout() {
+    if (pending || retrying) return
+    setRetrying(true)
+    try {
+      if (await logout()) window.location.replace('/login')
+      else toast.error('Çıkış doğrulanamadı. Bağlantınızı kontrol edip tekrar deneyin.')
+    } finally {
+      setRetrying(false)
     }
   }
 
@@ -55,6 +67,16 @@ export default function LoginPage() {
           className="space-y-5 rounded-2xl border bg-card p-6 shadow-sm sm:p-8"
         >
           <h1 className="text-xl font-semibold tracking-tight">Oturum aç</h1>
+          {logoutFailed && (
+            <div className="space-y-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm">
+              <p role="alert">
+                Sunucu çıkışı doğrulamadı. Oturumunuz hâlâ açık olabilir. Verileriniz bu tarayıcıda gizlendi.
+              </p>
+              <Button type="button" variant="outline" disabled={pending || retrying} onClick={retryLogout}>
+                {retrying ? 'Çıkış deneniyor…' : 'Çıkışı tekrar dene'}
+              </Button>
+            </div>
+          )}
           <label className="block space-y-2 text-sm font-medium">
             İşletme kodu
             <Input required className="h-10" value={tenantSlug} onChange={(event) => setTenantSlug(event.target.value)} />
@@ -67,23 +89,9 @@ export default function LoginPage() {
             Şifre
             <Input required className="h-10" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} />
           </label>
-          <Button className="h-10 w-full" type="submit" disabled={pending}>
+          <Button className="h-10 w-full" type="submit" disabled={pending || retrying}>
             {pending ? 'Giriş yapılıyor…' : 'Giriş yap'}
           </Button>
-          <details className="border-t pt-4 text-sm">
-            <summary className="cursor-pointer font-medium text-muted-foreground">Demo hesabı seç</summary>
-            <div className="mt-3 flex gap-2">
-              {['admin', 'satis'].map((account) => (
-                <Button key={account} type="button" variant="outline" disabled={pending} onClick={() => {
-                  setTenantSlug('demo')
-                  setEmail(account + '@demo.com')
-                  setPassword('demo123')
-                }}>
-                  {account === 'admin' ? 'Yönetici' : 'Satış'}
-                </Button>
-              ))}
-            </div>
-          </details>
         </form>
       </div>
     </main>

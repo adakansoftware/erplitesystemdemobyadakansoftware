@@ -1,30 +1,35 @@
-import { getCookie } from 'hono/cookie'
 import { createMiddleware } from 'hono/factory'
 import { fail } from '../lib/http'
-import { verifyToken } from '../lib/auth'
+import { accessClaims, hasAccountRole, requestClaims } from '../lib/auth'
+
+import { and, eq, gt } from 'drizzle-orm'
+import { db } from '../db/client'
+import { users, tenants, refreshTokens } from '../db/schema'
+
+export async function activeSession(token: string) {
+  const claims = await accessClaims(token)
+  return claims ? findSession(claims) : null
+}
+
+async function findSession({ id, tenantId, sid }: { id: string; tenantId: string; sid: string }) {
+  const [user] = await db.select({
+    id: users.id, name: users.name, email: users.email, role: users.role, tenantId: tenants.id,
+  }).from(users)
+    .innerJoin(tenants, eq(users.tenantId, tenants.id))
+    .innerJoin(refreshTokens, eq(refreshTokens.userId, users.id))
+    .where(and(eq(users.id, id), eq(tenants.id, tenantId), eq(users.active, true),
+      eq(tenants.active, true), eq(refreshTokens.id, sid), eq(refreshTokens.revoked, false),
+      gt(refreshTokens.expiresAt, new Date())))
+  return user && hasAccountRole(user.role) ? user : null
+}
 
 export const authMiddleware = createMiddleware(async (c, next) => {
-  const token =
-    c.req.header('Authorization')?.replace('Bearer ', '') ??
-    getCookie(c, 'erp_token')
-
-  if (!token) {
-    return fail(c, 401, 'Unauthorized')
-  }
-
-  try {
-    const payload = await verifyToken(token)
-    c.set('user', {
-      id: typeof payload.id === 'string' ? payload.id : undefined,
-      name: typeof payload.name === 'string' ? payload.name : undefined,
-      email: typeof payload.email === 'string' ? payload.email : undefined,
-      role: typeof payload.role === 'string' ? payload.role : undefined,
-      tenantId: typeof payload.tenantId === 'string' ? payload.tenantId : undefined,
-    })
-    await next()
-  } catch {
-    return fail(c, 401, 'Invalid token')
-  }
+  const claims = await requestClaims(c)
+  if (!claims) return fail(c, 401, 'Unauthorized')
+  const user = await findSession(claims)
+  if (!user) return fail(c, 401, 'Invalid session')
+  c.set('user', user)
+  await next()
 })
 
 export function requireRole(...roles: string[]) {

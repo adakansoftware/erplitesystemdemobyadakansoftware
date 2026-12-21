@@ -1,7 +1,9 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect, useMemo, useState } from 'react'
+import { useAuth } from '@/hooks/use-auth'
+import { parseDecimal } from './form-number'
+import { useEffect, useState } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import { Plus } from 'lucide-react'
@@ -25,6 +27,7 @@ import { purchaseStatusMeta, purchaseTotals } from '@/lib/data/purchases'
 import { formatCurrency, formatDate, formatNumber } from '@/lib/ui-meta'
 
 export function PurchasesPageClient() {
+  const { isManager } = useAuth()
   const { purchases } = useErpCollections()
   const openOrders = purchases.filter((item) =>
     ['draft', 'ordered', 'partial'].includes(item.status),
@@ -39,9 +42,9 @@ export function PurchasesPageClient() {
         title="Satin Alma"
         description="Tedarik siparisleri, beklenen teslimatlar ve alim hacmi."
       >
-        <Button render={<Link href="/satin-alma/yeni">Yeni Siparis</Link>}>
-          <Plus data-icon="inline-start" />
-        </Button>
+        {isManager && (
+          <Button render={<Link href="/satin-alma/yeni"><Plus data-icon="inline-start" />Yeni Siparis</Link>} />
+        )}
       </PageHeader>
 
       <MetricGrid
@@ -126,6 +129,7 @@ export function PurchasesPageClient() {
 export function NewPurchasePageClient() {
   const router = useRouter()
   const { createPurchaseOrder } = useErpCollections()
+  const [saving, setSaving] = useState(false)
   const [form, setForm] = useState({
     supplier: 'Bosch Turkiye Dagitim',
     orderDate: '2024-04-20',
@@ -141,57 +145,43 @@ export function NewPurchasePageClient() {
     line2TaxRate: '20',
   })
 
-  const totals = useMemo(() => {
-    return purchaseTotals([
-      {
-        product: form.line1Product,
-        qty: Number(form.line1Qty || 0),
-        unitPrice: Number(form.line1UnitPrice || 0),
-        taxRate: Number(form.line1TaxRate || 0),
-      },
-      {
-        product: form.line2Product,
-        qty: Number(form.line2Qty || 0),
-        unitPrice: Number(form.line2UnitPrice || 0),
-        taxRate: Number(form.line2TaxRate || 0),
-      },
-    ])
-  }, [form])
+  const lines = (['line1', 'line2'] as const).map((key) => ({
+    product: form[`${key}Product`],
+    qty: parseDecimal(form[`${key}Qty`], 3),
+    unitPrice: parseDecimal(form[`${key}UnitPrice`], 2),
+    taxRate: parseDecimal(form[`${key}TaxRate`], 2),
+  }))
+  const validLines = lines.every(({ qty, unitPrice, taxRate }) =>
+    qty > 0 && unitPrice >= 0 && taxRate >= 0 && taxRate <= 100,
+  )
+  const totals = purchaseTotals(validLines ? lines : [])
 
   function updateField<K extends keyof typeof form>(key: K, value: string) {
     setForm((current) => ({ ...current, [key]: value }))
   }
 
   async function handleSave() {
-    const nextPurchase = await createPurchaseOrder({
-      supplier: form.supplier,
-      orderDate: form.orderDate,
-      expectedDate: form.expectedDate,
-      note: form.note,
-      status: 'ordered',
-      lines: [
-        {
-          product: form.line1Product,
-          qty: Number(form.line1Qty || 0),
-          unitPrice: Number(form.line1UnitPrice || 0),
-          taxRate: Number(form.line1TaxRate || 0),
-        },
-        {
-          product: form.line2Product,
-          qty: Number(form.line2Qty || 0),
-          unitPrice: Number(form.line2UnitPrice || 0),
-          taxRate: Number(form.line2TaxRate || 0),
-        },
-      ],
-    })
-
-    if (!nextPurchase) {
-      toast.error('Satin alma siparisi olusturulamadi')
+    if (!validLines) {
+      toast.error('Miktar pozitif, fiyat sıfır veya üzeri, KDV 0 ile 100 arasında olmalı. Miktarda üç, fiyat ve KDV’de iki ondalık basamak kullanabilirsiniz.')
       return
     }
-
-    toast.success('Satin alma siparisi olusturuldu')
-    router.push(`/satin-alma/${nextPurchase.id}`)
+    setSaving(true)
+    try {
+      const nextPurchase = await createPurchaseOrder({
+        supplier: form.supplier,
+        orderDate: form.orderDate,
+        expectedDate: form.expectedDate,
+        note: form.note,
+        status: 'ordered',
+        lines,
+      })
+      if (!nextPurchase) throw new Error('Satın alma siparişi oluşturulamadı.')
+      toast.success('Satın alma siparişi oluşturuldu.')
+      router.push(`/satin-alma/${nextPurchase.id}`)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Satın alma siparişi oluşturulamadı.')
+      setSaving(false)
+    }
   }
 
   return (
@@ -201,7 +191,7 @@ export function NewPurchasePageClient() {
         description="Tedarikciye gidecek siparis belgesini hazirlayin."
       >
         <Button variant="outline" render={<Link href="/satin-alma">Vazgec</Link>} />
-        <Button onClick={() => void handleSave()}>Siparisi Kaydet</Button>
+        <Button disabled={saving} onClick={() => void handleSave()}>Siparisi Kaydet</Button>
       </PageHeader>
 
       <div className="grid gap-4 xl:grid-cols-3">
@@ -314,12 +304,14 @@ export function NewPurchasePageClient() {
 }
 
 export function PurchaseDetailPageClient() {
+  const { isManager } = useAuth()
   const params = useParams<{ id: string }>()
   const { getPurchaseById, hydrated, receivePurchaseOrder } = useErpCollections()
   const purchase = getPurchaseById(params.id)
   const [receivedForm, setReceivedForm] = useState<Record<string, string>>({})
+  const [receiving, setReceiving] = useState(false)
 
-  const canReceive = purchase && ['draft', 'ordered', 'partial'].includes(purchase.status)
+  const canReceive = isManager && purchase && ['draft', 'ordered', 'partial'].includes(purchase.status)
 
   useEffect(() => {
     if (!purchase) {
@@ -358,27 +350,40 @@ export function PurchaseDetailPageClient() {
       const lineId = line.id ?? `${currentPurchase.id}-${index}`
       return {
         lineId,
-        receivedQty: Number(receivedForm[lineId] ?? line.receivedQty ?? 0),
+        receivedQty: parseDecimal(receivedForm[lineId] ?? String(line.receivedQty ?? 0), 3),
       }
     })
 
-    if (payload.some((line) => Number.isNaN(line.receivedQty) || line.receivedQty < 0)) {
-      toast.error('Teslim miktarlari gecerli olmali')
+    if (payload.some((line) => !Number.isFinite(line.receivedQty))) {
+      toast.error('Teslim miktarında en fazla üç ondalık basamak kullanın.')
+      return
+    }
+
+    if (payload.some((line, index) => line.receivedQty < (currentPurchase.lines[index].receivedQty ?? 0))) {
+      toast.error('Toplam teslim miktarı önceki teslimattan az olamaz.')
       return
     }
 
     if (payload.some((line, index) => line.receivedQty > currentPurchase.lines[index].qty)) {
-      toast.error('Teslim miktari siparis miktarini asamaz')
+      toast.error('Teslim miktarı sipariş miktarını aşamaz.')
       return
     }
 
-    const updated = await receivePurchaseOrder(currentPurchase.id, payload)
-    if (!updated) {
-      toast.error('Teslim bilgisi kaydedilemedi')
+    if (payload.every((line, index) => line.receivedQty === (currentPurchase.lines[index].receivedQty ?? 0))) {
+      toast.error('En az bir kalemde teslim miktarını artırın.')
       return
     }
 
-    toast.success('Teslim bilgisi kaydedildi')
+    setReceiving(true)
+    try {
+      const updated = await receivePurchaseOrder(currentPurchase.id, payload)
+      if (!updated) throw new Error('Teslim bilgisi kaydedilemedi.')
+      toast.success('Teslim bilgisi kaydedildi.')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Teslim bilgisi kaydedilemedi.')
+    } finally {
+      setReceiving(false)
+    }
   }
 
   return (
@@ -388,7 +393,7 @@ export function PurchaseDetailPageClient() {
         description={`${currentPurchase.supplier} icin acilan satin alma siparisi.`}
       >
         <Button variant="outline" render={<Link href="/satin-alma">Listeye Don</Link>} />
-        <Button render={<Link href="/satin-alma/yeni">Yeni Siparis</Link>} />
+        {isManager && <Button render={<Link href="/satin-alma/yeni">Yeni Siparis</Link>} />}
       </PageHeader>
 
       <MetricGrid
@@ -447,13 +452,15 @@ export function PurchaseDetailPageClient() {
                 </Badge>
               </div>
               {canReceive ? (
-                <div className="mt-4 max-w-40">
+                <div className="mt-4 max-w-56">
                   <Field>
                     <FieldLabel htmlFor={`${purchase.id}-${index}-received`}>
-                      Teslim Alinan
+                      Toplam teslim alınan
                     </FieldLabel>
                     <Input
                       id={`${currentPurchase.id}-${index}-received`}
+                      inputMode="decimal"
+                      disabled={receiving}
                       value={receivedForm[line.id ?? `${currentPurchase.id}-${index}`] ?? String(line.receivedQty ?? 0)}
                       onChange={(event) =>
                         setReceivedForm((current) => ({
@@ -469,7 +476,7 @@ export function PurchaseDetailPageClient() {
           ))}
           {canReceive ? (
             <div className="flex justify-end">
-              <Button onClick={() => void handleReceive()}>Teslimi Kaydet</Button>
+              <Button disabled={receiving} onClick={() => void handleReceive()}>Teslimi Kaydet</Button>
             </div>
           ) : null}
         </SectionCard>

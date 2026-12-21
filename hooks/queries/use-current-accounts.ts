@@ -26,8 +26,8 @@ function mapCurrentAccount(item: unknown): CurrentAccount {
 export function useCurrentAccounts() {
   return useQuery({
     queryKey: ['current-accounts'],
-    queryFn: async () => {
-      const rows = await api.get<unknown[]>('/current-accounts')
+    queryFn: async ({ signal }) => {
+      const rows = await api.getAll<unknown>('/current-accounts', signal)
       return rows.map(mapCurrentAccount)
     },
     staleTime: 60_000,

@@ -29,11 +29,12 @@ try {
   const url = 'postgres://erp_test:'+password+'@127.0.0.1:'+port+'/postgres'
   client = postgres(url, { max: 1 })
   await migrate(drizzle(client), { migrationsFolder: 'server/db/migrations' })
-  const env = {...process.env, DATABASE_URL:url, ERP_TEST_RUN:dir, JWT_SECRET:randomBytes(36).toString('hex'), SMTP_HOST:'', REDIS_URL:'', UPSTASH_REDIS_REST_URL:'', UPSTASH_REDIS_REST_TOKEN:'', BACKUP_DIR:join(dir,'backups')}
+  const env = {...process.env, DATABASE_URL:url, ERP_TEST_RUN:dir, APP_ORIGIN:"", NODE_ENV:"test", SEED_PASSWORD:"demo123", ALLOW_DEMO_LOGIN:"1", JWT_SECRET:randomBytes(36).toString('hex'), SMTP_HOST:'', REDIS_URL:'', UPSTASH_REDIS_REST_URL:'', UPSTASH_REDIS_REST_TOKEN:'', BACKUP_DIR:join(dir,'backups')}
   const run = (script) => execFileSync(process.execPath,['--import','tsx',script], { env, windowsHide:true, stdio:'inherit' })
   run('server/db/seed.ts')
   console.log('PostgreSQL migrations and seed OK')
   run('scripts/check-erp.ts')
+  run('scripts/check-inventory.ts')
   if (process.argv.includes('--browser')) run('scripts/browser-erp.ts')
 } catch (error) {
   if (!started) {

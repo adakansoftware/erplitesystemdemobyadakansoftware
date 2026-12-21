@@ -1,5 +1,7 @@
 'use client'
 
+import { useAuth } from '@/hooks/use-auth'
+import { parseDecimal } from './form-number'
 import { CatalogExcel } from './excel-actions'
 import Link from 'next/link'
 import { useParams, useRouter } from 'next/navigation'
@@ -46,7 +48,34 @@ import {
 import { useErpCollections } from '@/hooks/use-erp-store'
 import { formatCurrency, formatDate, formatNumber } from '@/lib/ui-meta'
 
+function productNumbers(form: {
+  costPrice: string
+  salePrice: string
+  taxRate: string
+  stock: string
+  reorderPoint: string
+}) {
+  const costPrice = parseDecimal(form.costPrice, 2)
+  const salePrice = parseDecimal(form.salePrice, 2)
+  const taxRate = parseDecimal(form.taxRate, 2)
+  const stock = parseDecimal(form.stock, 3)
+  const reorderPoint = parseDecimal(form.reorderPoint, 0)
+  if (![costPrice, salePrice].every((value) => value >= 0)) {
+    toast.error('Fiyatlar negatif olamaz. En fazla iki ondalık basamak girin.')
+  } else if (!(taxRate >= 0 && taxRate <= 100)) {
+    toast.error('KDV oranı 0 ile 100 arasında olmalı. En fazla iki ondalık basamak girin.')
+  } else if (!(stock >= 0)) {
+    toast.error('Stok negatif olamaz. En fazla üç ondalık basamak girin.')
+  } else if (!(reorderPoint >= 0)) {
+    toast.error('Minimum stok için sıfır veya pozitif tam sayı girin.')
+  } else {
+    return { costPrice, salePrice, taxRate, stock, reorderPoint }
+  }
+  return null
+}
+
 export function ProductsPageClient() {
+  const { isManager } = useAuth()
   const { products } = useErpCollections()
   const lowStockCount = products.filter((item) => item.stock <= item.reorderPoint).length
   const totalStockValue = products.reduce(
@@ -61,7 +90,7 @@ export function ProductsPageClient() {
         description="Ürün kartları, fiyatlar ve stok durumu."
       >
         <CatalogExcel products={products} />
-        <Button render={<Link href="/urunler/yeni"><Plus />Yeni ürün</Link>} />
+        {isManager && <Button render={<Link href="/urunler/yeni"><Plus />Yeni ürün</Link>} />}
       </PageHeader>
 
       <MetricGrid
@@ -156,6 +185,7 @@ export function ProductsPageClient() {
 
 export function NewProductPageClient() {
   const router = useRouter()
+  const [saving, setSaving] = useState(false)
   const { createProduct, createProductCategory, productCategories } = useErpCollections()
   const sampleProduct = products[0]
   const [newCategoryName, setNewCategoryName] = useState('')
@@ -181,8 +211,8 @@ export function NewProductPageClient() {
       name: form.name || 'Yeni urun',
       category: form.category || 'Kategori',
       brand: form.brand || 'Marka',
-      salePrice: Number(form.salePrice || 0),
-      stock: Number(form.stock || 0),
+      salePrice: parseDecimal(form.salePrice, 2) || 0,
+      stock: parseDecimal(form.stock, 3) || 0,
       unit: form.unit || 'Adet',
     }),
     [form],
@@ -205,24 +235,27 @@ export function NewProductPageClient() {
   }
 
   async function handleSave() {
-    const nextProduct = await createProduct({
-      name: form.name,
-      sku: form.sku,
-      barcode: form.barcode,
-      category: form.category,
-      brand: form.brand,
-      unit: form.unit,
-      costPrice: Number(form.costPrice || 0),
-      supplierPrice: Number(form.costPrice || 0),
-      salePrice: Number(form.salePrice || 0),
-      taxRate: Number(form.taxRate || 0),
-      stock: Number(form.stock || 0),
-      reorderPoint: Number(form.reorderPoint || 0),
-      description: `${form.description}\n\n${form.salesNote}`.trim(),
-    })
-
-    toast.success('Urun karti olusturuldu')
-    router.push(`/urunler/${nextProduct.id}`)
+    const numbers = productNumbers(form)
+    if (!numbers || saving) return
+    setSaving(true)
+    try {
+      const nextProduct = await createProduct({
+        name: form.name,
+        sku: form.sku,
+        barcode: form.barcode,
+        category: form.category,
+        brand: form.brand,
+        unit: form.unit,
+        ...numbers,
+        supplierPrice: numbers.costPrice,
+        description: `${form.description}\n\n${form.salesNote}`.trim(),
+      })
+      toast.success('Ürün kartı oluşturuldu.')
+      router.push(`/urunler/${nextProduct.id}`)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Ürün kaydedilemedi.')
+      setSaving(false)
+    }
   }
 
   return (
@@ -232,7 +265,7 @@ export function NewProductPageClient() {
         description="Sisteme yeni urun karti eklemek icin urun tanim formu."
       >
         <Button variant="outline" render={<Link href="/urunler">Vazgec</Link>} />
-        <Button onClick={() => void handleSave()}>Urunu Kaydet</Button>
+        <Button disabled={saving} onClick={() => void handleSave()}>Urunu Kaydet</Button>
       </PageHeader>
 
       <div className="grid gap-4 xl:grid-cols-3">
@@ -450,6 +483,7 @@ export function NewProductPageClient() {
 }
 
 export function ProductDetailPageClient() {
+  const { isManager } = useAuth()
   const params = useParams<{ id: string }>()
   const {
     getProductById,
@@ -461,6 +495,7 @@ export function ProductDetailPageClient() {
   } = useErpCollections()
   const product = getProductById(params.id)
   const [isEditing, setIsEditing] = useState(false)
+  const [saving, setSaving] = useState(false)
   const [stockModeOpen, setStockModeOpen] = useState(false)
   const [movementQty, setMovementQty] = useState('0')
   const [movementNote, setMovementNote] = useState('Sayim ve duzeltme hareketi.')
@@ -473,7 +508,6 @@ export function ProductDetailPageClient() {
     brand: '',
     unit: '',
     costPrice: '0',
-    supplierPrice: '0',
     salePrice: '0',
     taxRate: '0',
     stock: '0',
@@ -495,7 +529,6 @@ export function ProductDetailPageClient() {
       brand: product.brand,
       unit: product.unit,
       costPrice: String(product.costPrice),
-      supplierPrice: String(product.supplierPrice),
       salePrice: String(product.salePrice),
       taxRate: String(product.taxRate),
       stock: String(product.stock),
@@ -541,30 +574,23 @@ export function ProductDetailPageClient() {
   }
 
   async function handleSave() {
-    const updatedProduct = await updateProduct(currentProduct.id, {
-      name: form.name,
-      sku: form.sku,
-      barcode: form.barcode,
-      category: form.category,
-      brand: form.brand,
-      unit: form.unit,
-      costPrice: Number(form.costPrice || 0),
-      supplierPrice: Number(form.supplierPrice || 0),
-      salePrice: Number(form.salePrice || 0),
-      taxRate: Number(form.taxRate || 0),
-      stock: Number(form.stock || 0),
-      reorderPoint: Number(form.reorderPoint || 0),
-      description: form.description,
-      status: form.status as typeof currentProduct.status,
-    })
-
-    if (!updatedProduct) {
-      toast.error('Urun guncellenemedi')
-      return
+    const numbers = productNumbers(form)
+    if (!numbers || saving) return
+    setSaving(true)
+    try {
+      const updatedProduct = await updateProduct(currentProduct.id, {
+        ...form,
+        ...numbers,
+        status: form.status as typeof currentProduct.status,
+      })
+      if (!updatedProduct) throw new Error('Ürün güncellenemedi.')
+      toast.success('Ürün kartı güncellendi.')
+      setIsEditing(false)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Ürün güncellenemedi.')
+    } finally {
+      setSaving(false)
     }
-
-    toast.success('Urun karti guncellendi')
-    setIsEditing(false)
   }
 
   async function handleArchive() {
@@ -573,28 +599,30 @@ export function ProductDetailPageClient() {
   }
 
   async function handleStockAdjustment() {
-    const qty = Number(movementQty || 0)
+    const qty = parseDecimal(movementQty, 3)
     if (!qty) {
-      toast.error('Gecerli bir stok miktari girin')
+      toast.error('Sıfırdan farklı bir miktar girin. En fazla üç ondalık basamak kullanın.')
       return
     }
 
-    const movement = await addStockMovement({
-      productId: currentProduct.id,
-      type: 'adjustment',
-      qty,
-      note: movementNote,
-      relatedDoc: currentProduct.id,
-    })
-
-    if (!movement) {
-      toast.error('Stok hareketi olusturulamadi')
-      return
+    setSaving(true)
+    try {
+      const movement = await addStockMovement({
+        productId: currentProduct.id,
+        type: 'adjustment',
+        qty,
+        note: movementNote,
+        relatedDoc: currentProduct.id,
+      })
+      if (!movement) throw new Error('Stok hareketi oluşturulamadı.')
+      toast.success('Stok hareketi eklendi.')
+      setMovementQty('0')
+      setStockModeOpen(false)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Stok hareketi oluşturulamadı.')
+    } finally {
+      setSaving(false)
     }
-
-    toast.success('Stok hareketi eklendi')
-    setMovementQty('0')
-    setStockModeOpen(false)
   }
 
   return (
@@ -606,14 +634,18 @@ export function ProductDetailPageClient() {
         <Button variant="outline" render={<Link href="/stok">Stok Hareketi</Link>}>
           <Warehouse data-icon="inline-start" />
         </Button>
-        <Button variant="outline" onClick={() => setStockModeOpen((current) => !current)}>
-          <Warehouse data-icon="inline-start" />
-          Stok Hareketi Ekle
-        </Button>
-        <Button onClick={() => setIsEditing((current) => !current)}>
-          <Pencil data-icon="inline-start" />
-          {isEditing ? 'Duzenlemeyi Kapat' : 'Duzenle'}
-        </Button>
+        {isManager && (
+          <>
+            <Button variant="outline" onClick={() => setStockModeOpen((current) => !current)}>
+              <Warehouse data-icon="inline-start" />
+              Stok Hareketi Ekle
+            </Button>
+            <Button onClick={() => setIsEditing((current) => !current)}>
+              <Pencil data-icon="inline-start" />
+              {isEditing ? 'Duzenlemeyi Kapat' : 'Duzenle'}
+            </Button>
+          </>
+        )}
       </PageHeader>
 
       <MetricGrid
@@ -641,7 +673,7 @@ export function ProductDetailPageClient() {
           description="Kart uzerindeki temel alanlar"
           contentClassName="space-y-4"
         >
-          {isEditing ? (
+          {isManager && isEditing ? (
             <FieldGroup>
               <Field>
                 <FieldLabel htmlFor="edit-name">Urun Adi</FieldLabel>
@@ -739,7 +771,7 @@ export function ProductDetailPageClient() {
                   onChange={(event) => updateField('description', event.target.value)}
                 />
               </Field>
-              <Button onClick={() => void handleSave()}>Degisiklikleri Kaydet</Button>
+              <Button disabled={saving} onClick={() => void handleSave()}>Degisiklikleri Kaydet</Button>
             </FieldGroup>
           ) : (
             <>
@@ -771,26 +803,16 @@ export function ProductDetailPageClient() {
           description="Depo ve satis tarafindaki gorsel durum"
           contentClassName="space-y-3"
         >
-          {isEditing ? (
+          {isManager && isEditing ? (
             <>
-              <div className="grid gap-4 md:grid-cols-2">
-                <Field>
-                  <FieldLabel htmlFor="edit-cost">Maliyet</FieldLabel>
-                  <Input
-                    id="edit-cost"
-                    value={form.costPrice}
-                    onChange={(event) => updateField('costPrice', event.target.value)}
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="edit-supplier">Tedarikci Fiyati</FieldLabel>
-                  <Input
-                    id="edit-supplier"
-                    value={form.supplierPrice}
-                    onChange={(event) => updateField('supplierPrice', event.target.value)}
-                  />
-                </Field>
-              </div>
+              <Field>
+                <FieldLabel htmlFor="edit-cost">Maliyet</FieldLabel>
+                <Input
+                  id="edit-cost"
+                  value={form.costPrice}
+                  onChange={(event) => updateField('costPrice', event.target.value)}
+                />
+              </Field>
               <div className="grid gap-4 md:grid-cols-2">
                 <Field>
                   <FieldLabel htmlFor="edit-sale">Satis Fiyati</FieldLabel>
@@ -827,7 +849,7 @@ export function ProductDetailPageClient() {
                   />
                 </Field>
               </div>
-              <Button variant="outline" onClick={() => void handleArchive()}>
+              <Button disabled={saving} variant="outline" onClick={() => void handleArchive()}>
                 Urunu Arsivle
               </Button>
             </>
@@ -877,7 +899,7 @@ export function ProductDetailPageClient() {
           description="Bu kartin kullanildigi operasyon alanlari"
           contentClassName="space-y-3"
         >
-          {stockModeOpen ? (
+          {isManager && stockModeOpen ? (
             <div className="rounded-lg border p-3">
               <p className="text-sm font-medium">Manuel Stok Duzeltmesi</p>
               <div className="mt-3 space-y-3">
@@ -890,7 +912,7 @@ export function ProductDetailPageClient() {
                   value={movementNote}
                   onChange={(event) => setMovementNote(event.target.value)}
                 />
-                <Button onClick={() => void handleStockAdjustment()}>Hareketi Kaydet</Button>
+                <Button disabled={saving} onClick={() => void handleStockAdjustment()}>Hareketi Kaydet</Button>
               </div>
             </div>
           ) : null}

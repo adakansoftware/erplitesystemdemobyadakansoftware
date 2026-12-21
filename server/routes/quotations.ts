@@ -2,33 +2,38 @@ import { Hono } from 'hono'
 import { and, eq, ilike, inArray, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../db/client'
-import { currentAccounts, invoiceLines, invoices, products, quotationLines, quotations } from '../db/schema'
+import { requireActiveAccount } from '../lib/account'
+import { currentAccounts, invoices, products, quotationLines, quotations } from '../db/schema'
 import { audit } from '../lib/audit'
+import { clientAddress } from '../lib/request'
 import { invalidate, tenantCachePattern } from '../lib/cache'
 import { eventBus } from '../lib/event-bus'
-import { insertWithGeneratedId, isUniqueViolation, nextDocumentId } from '../lib/ids'
+import { insertWithGeneratedId, nextDocumentId } from '../lib/ids'
+import { createDraft, documentRows, salesLines, saveDocument } from '../lib/sales'
 import { created, fail, ok } from '../lib/http'
 import { escapeHtml } from '../lib/html'
 import { sendMail } from '../lib/mailer'
+import { requireRole } from '../middleware/auth'
 import { validate } from '../middleware/validate'
 
-const lineSchema = z.object({
-  productId: z.string().optional().nullable(),
-  product: z.string(),
-  quantity: z.coerce.number(),
-  unitPrice: z.coerce.number(),
-  taxRate: z.coerce.number().default(20),
+const quotationSchema = z.object({
+  currentAccountId: z.string().min(1).max(20).nullish(),
+  customer: z.string().trim().min(1).max(255),
+  date: z.iso.date(),
+  validUntil: z.iso.date(),
+  note: z.string().nullish(),
+  status: z.enum(['draft', 'sent', 'accepted', 'rejected', 'expired']).optional(),
+  lines: salesLines,
 })
 
-const quotationSchema = z.object({
-  currentAccountId: z.string().optional().nullable(),
-  customer: z.string(),
-  date: z.string(),
-  validUntil: z.string(),
-  note: z.string().optional().nullable(),
-  status: z.string().default('draft'),
-  lines: z.array(lineSchema).min(1),
-})
+async function checkReferences(tenantId: string, body: Partial<z.infer<typeof quotationSchema>>) {
+  const ids = [...new Set(body.lines?.flatMap(line => line.productId ? [line.productId] : []))]
+  if (ids.length) {
+    const found = await db.select({ id: products.id }).from(products)
+      .where(and(eq(products.tenantId, tenantId), inArray(products.id, ids)))
+    if (found.length !== ids.length) return 'Product not found'
+  }
+}
 
 export const quotationsRoutes = new Hono()
 
@@ -115,65 +120,24 @@ quotationsRoutes.get('/:id', async (c) => {
 quotationsRoutes.post('/', validate(quotationSchema), async (c) => {
   const body = c.get('validatedBody') as z.infer<typeof quotationSchema>
   const tenantId = c.get('tenantId')
-  if (tenantId && body.currentAccountId) {
-    const [account] = await db
-      .select({ id: currentAccounts.id })
-      .from(currentAccounts)
-      .where(and(eq(currentAccounts.id, body.currentAccountId), eq(currentAccounts.tenantId, tenantId)))
-    if (!account) {
-      return fail(c, 404, 'Current account not found')
-    }
-  }
-  for (const line of body.lines) {
-    if (!tenantId || !line.productId) {
-      continue
-    }
-    const [product] = await db
-      .select({ id: products.id })
-      .from(products)
-      .where(and(eq(products.id, line.productId), eq(products.tenantId, tenantId)))
-    if (!product) {
-      return fail(c, 404, 'Product not found')
-    }
-  }
+  if (!tenantId) return fail(c, 403, 'Tenant scope required')
+  if (body.date > body.validUntil) return fail(c, 422, 'Teklif geçerlilik tarihi hatalı.')
+  const missing = await checkReferences(tenantId, body)
+  if (missing) return fail(c, 404, missing)
+  const { lines, ...header } = body
   const id = await insertWithGeneratedId(
-    async () =>
-      (await db
-        .select({ id: quotations.id })
-        .from(quotations)
-        .where(tenantId ? eq(quotations.tenantId, tenantId) : undefined)).map((item) => item.id),
-    (ids) => nextDocumentId(ids, 'TKL', tenantId),
-    (nextId) =>
-      db.insert(quotations).values({
-        id: nextId,
-        tenantId,
-        currentAccountId: body.currentAccountId,
-        customer: body.customer,
-        date: body.date,
-        validUntil: body.validUntil,
-        note: body.note,
-        status: body.status,
-      }),
-  )
-  await db.insert(quotationLines).values(
-    body.lines.map((line, index) => ({
-      quotationId: id,
-      productId: line.productId,
-      product: line.product,
-      quantity: String(line.quantity),
-      unitPrice: String(line.unitPrice),
-      taxRate: String(line.taxRate),
-      lineOrder: index,
-    })),
+    async () => (await db.select({ id: quotations.id }).from(quotations)
+      .where(eq(quotations.tenantId, tenantId))).map(item => item.id),
+    ids => nextDocumentId(ids, 'TKL', tenantId),
+    nextId => db.transaction(async tx => {
+      await requireActiveAccount(tx, tenantId, body.currentAccountId)
+      await tx.insert(quotations).values({ ...header, id: nextId, tenantId, createdBy: c.get('user')?.id })
+      await tx.insert(quotationLines).values(documentRows(lines).map(line => ({ ...line, quotationId: nextId })))
+    }),
   )
   await audit({
-    userId: (c.get('user') as { id?: string } | undefined)?.id,
-    action: 'create',
-    entity: 'quotation',
-    entityId: id,
-    newValues: body,
-    ip: c.req.header('x-forwarded-for'),
-    userAgent: c.req.header('user-agent'),
+    userId: c.get('user')?.id, action: 'create', entity: 'quotation', entityId: id,
+    newValues: body, ip: clientAddress(c), userAgent: c.req.header('user-agent'),
   })
   return created(c, { id })
 })
@@ -182,188 +146,98 @@ quotationsRoutes.put('/:id', validate(quotationSchema.partial()), async (c) => {
   const id = c.req.param('id')
   const body = c.get('validatedBody') as Partial<z.infer<typeof quotationSchema>>
   const tenantId = c.get('tenantId')
-  const [existingQuotation] = await db
-    .select()
-    .from(quotations)
-    .where(
-      and(
-        eq(quotations.id, id),
-        ...(tenantId ? [eq(quotations.tenantId, tenantId)] : []),
-      ),
-    )
-  if (!existingQuotation) {
-    return fail(c, 404, 'Quotation not found')
-  }
-  if (tenantId && body.currentAccountId) {
-    const [account] = await db
-      .select({ id: currentAccounts.id })
-      .from(currentAccounts)
-      .where(
-        and(eq(currentAccounts.id, body.currentAccountId), eq(currentAccounts.tenantId, tenantId)),
-      )
-    if (!account) {
-      return fail(c, 404, 'Current account not found')
+  if (!tenantId) return fail(c, 403, 'Tenant scope required')
+  const missing = await checkReferences(tenantId, body)
+  if (missing) return fail(c, 404, missing)
+  const result = await db.transaction(async tx => {
+    const scope = and(eq(quotations.id, id), eq(quotations.tenantId, tenantId))
+    const [quotation] = await tx.select().from(quotations).where(scope).for('update')
+    if (!quotation) return { code: 404 as const, error: 'Quotation not found' }
+    if (quotation.convertedToInvoiceId) return { code: 409 as const, error: 'Faturalanmış teklif değiştirilemez.' }
+    await requireActiveAccount(tx, tenantId, body.currentAccountId === undefined ? quotation.currentAccountId : body.currentAccountId)
+    const { lines, ...header } = body
+    if ((header.date ?? quotation.date) > (header.validUntil ?? quotation.validUntil)) {
+      return { code: 422 as const, error: 'Teklif geçerlilik tarihi hatalı.' }
     }
-  }
-  await db
-    .update(quotations)
-    .set({
-      currentAccountId: body.currentAccountId,
-      customer: body.customer,
-      date: body.date,
-      validUntil: body.validUntil,
-      note: body.note,
-      status: body.status,
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(quotations.id, id),
-        ...(tenantId ? [eq(quotations.tenantId, tenantId)] : []),
-      ),
-    )
-
-  if (body.status === 'sent') {
-    const [account] = existingQuotation?.currentAccountId
-      ? await db
-          .select()
-          .from(currentAccounts)
-          .where(
-            and(
-              eq(currentAccounts.id, existingQuotation.currentAccountId),
-              ...(tenantId ? [eq(currentAccounts.tenantId, tenantId)] : []),
-            ),
-          )
-      : [null]
-
+    const [updated] = await tx.update(quotations).set({ ...header, updatedAt: new Date() }).where(scope).returning()
+    if (lines) {
+      await tx.delete(quotationLines).where(eq(quotationLines.quotationId, id))
+      await tx.insert(quotationLines).values(documentRows(lines).map(line => ({ ...line, quotationId: id })))
+    }
+    return { updated, notify: header.status === 'sent' && quotation.status !== 'sent' }
+  })
+  if (result.code) return fail(c, result.code, result.error)
+  if (result.notify && result.updated.currentAccountId) {
+    const [account] = await db.select().from(currentAccounts).where(and(
+      eq(currentAccounts.id, result.updated.currentAccountId), eq(currentAccounts.tenantId, tenantId),
+    ))
     if (account?.email) {
+      const customer = result.updated.customer
       await sendMail(
         account.email,
-        `Teklif Gonderildi - ${existingQuotation.customer}`,
-        `<p>Sayin ${escapeHtml(existingQuotation.customer)}, teklifiniz ERP Lite uzerinden gonderildi.</p><p>Belge No: ${escapeHtml(existingQuotation.id)}</p>`,
-      )
+        `Teklif Gönderildi - ${customer}`,
+        `<p>Sayın ${escapeHtml(customer)}, teklifiniz ERP Lite üzerinden gönderildi.</p><p>Belge No: ${escapeHtml(id)}</p>`,
+      ).catch(() => console.error('Quotation email failed'))
     }
   }
-
   return ok(c, { id })
 })
 
 quotationsRoutes.delete('/:id', async (c) => {
   const id = c.req.param('id')
   const tenantId = c.get('tenantId')
-  const [quotation] = await db
-    .select()
-    .from(quotations)
-    .where(
-      and(
-        eq(quotations.id, id),
-        ...(tenantId ? [eq(quotations.tenantId, tenantId)] : []),
-      ),
-    )
-  if (!quotation) {
-    return fail(c, 404, 'Quotation not found')
-  }
-  await db.delete(quotationLines).where(eq(quotationLines.quotationId, id))
-  await db
-    .delete(quotations)
-    .where(
-      and(
-        eq(quotations.id, id),
-        ...(tenantId ? [eq(quotations.tenantId, tenantId)] : []),
-      ),
-    )
+  if (!tenantId) return fail(c, 403, 'Tenant scope required')
+  const result = await db.transaction(async tx => {
+    const scope = and(eq(quotations.id, id), eq(quotations.tenantId, tenantId))
+    const [quotation] = await tx.select().from(quotations).where(scope).for('update')
+    if (!quotation) return { code: 404 as const, error: 'Quotation not found' }
+    const [linked] = await tx.select({ id: invoices.id }).from(invoices)
+      .where(and(eq(invoices.relatedQuotationId, id), eq(invoices.tenantId, tenantId))).limit(1)
+    if (linked || quotation.convertedToInvoiceId) return { code: 409 as const, error: 'Faturalanmış teklif silinemez.' }
+    await tx.delete(quotations).where(scope)
+  })
+  if (result) return fail(c, result.code, result.error)
   return ok(c, { id })
 })
 
-quotationsRoutes.post('/:id/convert-to-invoice', async (c) => {
+quotationsRoutes.post('/:id/convert-to-invoice', requireRole('admin', 'manager'), async (c) => {
   const id = c.req.param('id')
   const tenantId = c.get('tenantId')
-  const [quotation] = await db
-    .select()
-    .from(quotations)
-    .where(
-      and(
-        eq(quotations.id, id),
-        ...(tenantId ? [eq(quotations.tenantId, tenantId)] : []),
-      ),
-    )
-  if (!quotation) return fail(c, 404, 'Quotation not found')
-  if (tenantId && quotation.currentAccountId) {
-    const [account] = await db
-      .select({ id: currentAccounts.id })
-      .from(currentAccounts)
-      .where(and(eq(currentAccounts.id, quotation.currentAccountId), eq(currentAccounts.tenantId, tenantId)))
-    if (!account) {
-      return fail(c, 404, 'Current account not found')
+  if (!tenantId) return fail(c, 403, 'Tenant scope required')
+  const userId = c.get('user')?.id
+  const result = await saveDocument(async tx => {
+    const scope = and(eq(quotations.id, id), eq(quotations.tenantId, tenantId))
+    const [quotation] = await tx.select().from(quotations).where(scope).for('update')
+    if (!quotation) return { code: 404 as const, error: 'Quotation not found' }
+    if (quotation.convertedToInvoiceId) return { invoiceId: quotation.convertedToInvoiceId, existing: true }
+    if (['expired', 'rejected'].includes(quotation.status) || quotation.validUntil < quotation.date) {
+      return { code: 409 as const, error: 'Teklif faturaya çevrilemez.' }
     }
-  }
-  const lines = await db.select().from(quotationLines).where(eq(quotationLines.quotationId, id))
-  let invoiceId: string | undefined
-  let lastError: unknown
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      invoiceId = await db.transaction(async (tx) => {
-        const createdInvoiceId = await insertWithGeneratedId(
-          async () =>
-            (await tx
-              .select({ id: invoices.id })
-              .from(invoices)
-              .where(tenantId ? eq(invoices.tenantId, tenantId) : undefined)).map((item) => item.id),
-          (invoiceIds) => nextDocumentId(invoiceIds, 'FT', tenantId),
-          async (nextId) => {
-            await tx.insert(invoices).values({
-              id: nextId,
-              tenantId,
-              currentAccountId: quotation.currentAccountId,
-              customer: quotation.customer,
-              issueDate: quotation.date,
-              dueDate: quotation.validUntil,
-              status: 'draft',
-              note: quotation.note,
-              relatedQuotationId: quotation.id,
-            })
-          },
-        )
-        await tx.insert(invoiceLines).values(
-          lines.map((line, index) => ({
-            invoiceId: createdInvoiceId,
-            productId: line.productId,
-            product: line.product,
-            quantity: String(line.quantity),
-            unitPrice: String(line.unitPrice),
-            taxRate: String(line.taxRate),
-            lineOrder: index,
-          })),
-        )
-        await tx
-          .update(quotations)
-          .set({ status: 'accepted', convertedToInvoiceId: createdInvoiceId, updatedAt: new Date() })
-          .where(
-            and(
-              eq(quotations.id, id),
-              ...(tenantId ? [eq(quotations.tenantId, tenantId)] : []),
-            ),
-          )
-        return createdInvoiceId
-      })
-      break
-    } catch (error) {
-      if (!isUniqueViolation(error)) {
-        throw error
-      }
-      lastError = error
-    }
-  }
-  if (!invoiceId) {
-    throw lastError
-  }
-  await invalidate(tenantCachePattern('reports:sales', tenantId))
-  await invalidate(tenantCachePattern('products:list', tenantId))
-  eventBus.emit('quotation.accepted', {
-    quotationId: id,
-    invoiceId,
-    userId: (c.get('user') as { id?: string } | undefined)?.id,
+    const rows = await tx.select().from(quotationLines).where(eq(quotationLines.quotationId, id))
+      .orderBy(quotationLines.lineOrder)
+    const lines = salesLines.safeParse(rows)
+    if (!lines.success) return { code: 422 as const, error: 'Geçersiz teklif satırları.' }
+    const draft = await createDraft(tx, tenantId, {
+      currentAccountId: quotation.currentAccountId,
+      customer: quotation.customer,
+      issueDate: quotation.date,
+      dueDate: quotation.validUntil,
+      note: quotation.note,
+      relatedQuotationId: id,
+      createdBy: userId,
+    }, lines.data)
+    if (!draft.ok) return { code: 422 as const, error: 'Ürün bulunamadı veya stok yetersiz.' }
+    await tx.update(quotations).set({
+      status: 'accepted', convertedToInvoiceId: draft.invoiceId, updatedAt: new Date(),
+    }).where(scope)
+    return { invoiceId: draft.invoiceId, existing: false }
   })
-
+  if (result.code) return fail(c, result.code, result.error)
+  const { invoiceId } = result
+  if (!result.existing) {
+    await Promise.all(['reports:sales', 'products:list', 'stock:summary']
+      .map(key => invalidate(tenantCachePattern(key, tenantId))))
+    eventBus.emit('quotation.accepted', { quotationId: id, invoiceId, userId })
+  }
   return ok(c, { invoiceId })
 })

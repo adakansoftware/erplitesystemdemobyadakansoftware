@@ -1,11 +1,12 @@
 import { Hono } from 'hono'
+import { HTTPException } from 'hono/http-exception'
+import { bodyLimit } from 'hono/body-limit'
 import { compress } from 'hono/compress'
 import { cors } from 'hono/cors'
 import { logger } from 'hono/logger'
 import { secureHeaders } from 'hono/secure-headers'
 import { authMiddleware } from './middleware/auth'
 import { authRateLimit, rateLimitMiddleware } from './middleware/rate-limit'
-import { sanitizeMiddleware } from './middleware/sanitize'
 import { tenantMiddleware } from './middleware/tenant'
 import { authRoutes } from './routes/auth'
 import { auditRoutes } from './routes/audit'
@@ -31,7 +32,7 @@ app.use(
     origin: appOrigin,
     credentials: true,
     allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowHeaders: ['Content-Type', 'Authorization', 'X-Refresh-Token'],
+    allowHeaders: ['Content-Type', 'Authorization', 'X-Refresh-Token', 'X-Tenant-Id'],
   }),
 )
 app.use('*', compress())
@@ -48,11 +49,20 @@ app.use(
     referrerPolicy: 'strict-origin-when-cross-origin',
   }),
 )
-app.use('*', sanitizeMiddleware)
+app.use('*', async (c, next) => {
+  c.header('Cache-Control', 'private, no-store')
+  const origin = c.req.header('Origin')
+  if (!['GET','HEAD','OPTIONS'].includes(c.req.method) && origin && origin !== appOrigin) {
+    return c.json({ error: 'Forbidden origin' }, 403)
+  }
+  await next()
+})
 app.use('*', rateLimitMiddleware)
+app.use('*', bodyLimit({ maxSize: 2 * 1024 * 1024 }))
 app.use('*', logger())
 
 app.use('/auth/login', authRateLimit)
+app.use('/auth/refresh', authRateLimit)
 app.route('/auth', authRoutes)
 
 app.use('*', authMiddleware)
@@ -73,7 +83,8 @@ app.route('/users', usersRoutes)
 app.notFound((c) => c.json({ error: 'Not found' }, 404))
 
 app.onError((error, c) => {
-  console.error(error)
+  if (error instanceof HTTPException && error.status < 500) return c.json({ error: error.message }, error.status)
+  console.error('API request failed', c.req.method, error.name)
   return c.json({ error: 'Internal server error' }, 500)
 })
 

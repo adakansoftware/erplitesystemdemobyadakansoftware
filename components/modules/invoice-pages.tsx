@@ -1,5 +1,6 @@
 'use client'
 
+import { useAuth } from '@/hooks/use-auth'
 import { useListFilter } from '@/hooks/use-list-filter'
 import { dueWindow, istanbulDate } from '@/lib/data/follow-up'
 import { useInvoices } from '@/hooks/queries/use-invoices'
@@ -32,6 +33,7 @@ import { invoiceStatusMeta, invoiceTotals } from '@/lib/data/invoices'
 import { formatCurrency, formatDate, formatNumber } from '@/lib/ui-meta'
 
 export function InvoicesPageClient() {
+  const { isManager } = useAuth()
   const { data: invoices = [], isLoading, isError, refetch } = useInvoices()
   const paidTotal = invoices
     .filter((item) => item.status === 'paid')
@@ -62,7 +64,7 @@ export function InvoicesPageClient() {
             return [row.id,row.customer,row.issueDate,row.dueDate,invoiceStatusMeta[row.status].label,sum.subtotal,sum.tax,sum.total]
           }),
         }]} />
-        <Button size="lg" render={<Link href="/faturalar/yeni"><Plus />Yeni fatura</Link>} />
+        {isManager && <Button size="lg" render={<Link href="/faturalar/yeni"><Plus />Yeni fatura</Link>} />}
       </PageHeader>
       <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-4">
         {[
@@ -136,6 +138,7 @@ export function NewInvoicePageClient() {
 }
 
 export function InvoiceDetailPageClient() {
+  const { isManager } = useAuth()
   const params = useParams<{ id: string }>()
   const { getInvoiceById, hydrated, updateInvoiceStatus } = useErpCollections()
   const { settings } = useAppSettings()
@@ -158,7 +161,7 @@ export function InvoiceDetailPageClient() {
   const currentInvoice = invoice
   const meta = invoiceStatusMeta[currentInvoice.status]
   const totals = invoiceTotals(currentInvoice.lines)
-  const draftEditable = currentInvoice.status === 'draft'
+  const draftEditable = isManager && currentInvoice.status === 'draft'
   if (isEditing && draftEditable) {
     return <InvoiceEditor key={invoice.id} invoice={invoice} close={() => setIsEditing(false)} />
   }
@@ -208,15 +211,13 @@ export function InvoiceDetailPageClient() {
       </Link>
       <PageHeader title={currentInvoice.id}>
         {draftEditable && (
-          <Button variant="outline" onClick={() => setIsEditing((current) => !current)}>
-            {isEditing ? 'Vazgeç' : 'Düzenle'}
+          <Button variant="outline" onClick={() => setIsEditing(true)}>
+            Düzenle
           </Button>
         )}
-        {!isEditing && <>
-          <Button variant="outline" onClick={() => window.print()}><Printer /> Yazdır / PDF</Button>
-          <ArchiveTest key={currentInvoice.id} id={currentInvoice.id} />
-          <Button render={<Link href="/faturalar/yeni"><Plus />Yeni fatura</Link>} />
-        </>}
+        <Button variant="outline" onClick={() => window.print()}><Printer /> Yazdır / PDF</Button>
+        <ArchiveTest key={currentInvoice.id} id={currentInvoice.id} />
+        {isManager && <Button render={<Link href="/faturalar/yeni"><Plus />Yeni fatura</Link>} />}
       </PageHeader>
         <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_17rem]">
           <article className="min-w-0 rounded-xl border bg-card p-5 sm:p-7">
@@ -253,7 +254,7 @@ export function InvoiceDetailPageClient() {
               <p className="text-xs text-muted-foreground">Genel toplam</p>
               <p className="mt-1 text-2xl font-semibold tracking-tight">{formatCurrency(totals.total)}</p>
             </div>
-        {currentInvoice.status === 'draft' ? (
+        {draftEditable ? (
           <Button
             variant="default"
             onClick={() => void handleStatusChange('sent')}
@@ -261,10 +262,10 @@ export function InvoiceDetailPageClient() {
             Gönderildi olarak işaretle
           </Button>
         ) : null}
-        {(currentInvoice.status === 'sent' || currentInvoice.status === 'overdue') ? (
+        {isManager && (currentInvoice.status === 'sent' || currentInvoice.status === 'overdue') ? (
           <Button onClick={() => void handleStatusChange('paid')}>Tahsil edildi</Button>
         ) : null}
-        {currentInvoice.status !== 'paid' && currentInvoice.status !== 'cancelled' ? (
+        {isManager && currentInvoice.status !== 'paid' && currentInvoice.status !== 'cancelled' ? (
           <Button
             variant="ghost" className="text-destructive"
             onClick={() => void handleStatusChange('cancelled')}

@@ -88,7 +88,30 @@ npm run dev
 npm run dev:api:watch
 ```
 
-### Demo Hesaplar
+### Oturum ve üretim ayarları
+
+API ve web için APP_ORIGIN değerine tarayıcıdaki tam adresi protokol ve varsa port ile yazın. Sonda eğik çizgi kullanmayın. Üretimde NODE_ENV=production ve en az 32 karakterlik özel, rastgele bir JWT_SECRET gerekir. Örnek anahtar kabul edilmez. Geçişten sonra eski oturumlar yeniden giriş gerektirir.
+
+Üretimde varsayılan demo parolası engellenir. ALLOW_DEMO_LOGIN yalnızca izole tanıtım ortamlarında 1 yapılabilir. Yeni kullanıcı ve parola değişikliği için 12–256 karakter gerekir. SEED_PASSWORD sadece yeni kurulumdaki örnek kullanıcıları etkiler. Seed verileri silerek yeniden oluşturur. Mevcut hesapların parolalarını değiştirmek için seed çalıştırmayın.
+
+Ürün, depo, finans hesabı, satın alma ve fatura yazma işlemleri admin veya manager rolü gerektirir. Oturum kapatma ve parola değişikliği erişimi sonlandırır. WebSocket oturumları 30 saniyede bir yeniden kontrol edilir.
+
+Desteklenen roller `admin`, `manager` ve `sales`. Eski `staff` hesaplarına geçiş öncesinde uygun rol atanmalıdır. Rol veya aktiflik değişikliği eski oturumları kapatır. Yönetici kendi hesabını devre dışı bırakamaz ve kendi yetkisini düşüremez. Yetki değişikliği için başka bir yönetici gerekir.
+
+İşletme veya kullanıcı değişiminde tarayıcı önbelleği temizlenir. Sunucu çıkışı doğrulayamazsa uygulama verileri gizler ve giriş ekranında **Çıkışı tekrar dene** seçeneğini sunar. Bağlantı geri geldiğinde çıkışı doğrulayın. Başarısız çıkış sunucudaki oturumu açık bırakabilir.
+
+Üretimde web adresi HTTPS olmalıdır. Yerel denemelerde `http://localhost:3000` ve HTTP üzerinden yerel döngü adresleri desteklenir. Docker Compose API portunu yalnızca `127.0.0.1:3001` üzerinde açar. Dış erişim için ters vekil sunucuda web trafiğini 3000 portuna ve `/ws` WebSocket bağlantılarını 3001 portuna yönlendirin.
+
+`TRUST_PROXY=0` varsayılan ayardır. Yalnızca web ve API portlarına doğrudan dış erişim kapalıysa ve güvenilir vekil sunucu gelen `X-Real-IP` başlığını istemcinin gerçek IP adresiyle değiştiriyorsa iki serviste de `TRUST_PROXY=1` kullanın. Next.js bu tek adresi API'ye iletir. Aksi halde aynı vekil üzerinden gelen giriş denemeleri ortak limiti kullanır. Veri istekleri, oturum kontrolü ve çıkış için doğrulanmış kullanıcı başına ayrı ayrı dakikada 60 istek sınırı uygulanır. Giriş ve oturum yenileme için kaynak adres başına ayrı ayrı 15 dakikada 5 deneme sınırı vardır.
+
+### Stok ve belge kuralları
+
+- Fatura taslağı, ürünün miktarını ilk oluşturulan aktif depodan ayırır. Aynı anda açılan depolarda en küçük depo kimliği kullanılır. Aynı ürünün satırları toplanır. İptal veya taslağın silinmesi ayrılan stoğu iade eder.
+- Tekliften fatura oluşturmak için **Faturaya Çevir** işlemini kullanın. Tekrarlanan istek mevcut fatura numarasını döndürür. Gönderilmiş veya vadesi geçmiş faturanın tahsilatı tek kez kaydedilir ve bağlı işlem finans listesinden bağımsız silinemez.
+- Depolar arası transfer tek işlemde kaydedilir. Satın alma teslim miktarı o satırın o ana kadar teslim alınan toplamıdır. Aynı teslim miktarının tekrar kaydedilmesi yeni stok oluşturmaz.
+- Cari hesap ancak bakiyesi sıfırsa ve açık veya taslak faturası yoksa kapatılabilir. Kapalı hesaba yeni belge veya finans hareketi bağlanamaz.
+
+### Yerel test hesapları
 
 - `admin@demo.com / demo123`
 - `satis@demo.com / demo123`
@@ -148,4 +171,4 @@ Hono API süreci çalışırken işler İstanbul saatine göre yürür. Kapalı 
 
 `npm run test:postgres` geçici bir PostgreSQL kümesi açar, migration ve örnek kayıtları uygular, API işlemlerini ve ayrı hedefe geri yüklemeyi kontrol eder. SMTP teslimatı test içinde taklit edilir. Windows x64 test bağımlılığı pakete dahildir. Diğer sistemlerde initdb ve pg_ctl komutlarını PATH üzerinde veya PG_BIN dizininde sağlayın.
 
-Tarayıcı kontrolü için Chromium ve üretim derlemesi gerekir. `npx playwright install chromium`, `npm run build` ve `npm run test:postgres:browser` sırasıyla çalıştırılır. Test kendi yerel API ve web sunucularını başlatır. Tanımlı canlı veritabanı bağlantısı kullanılmaz.
+Tarayıcı kontrolü için Chromium ve üretim derlemesi gerekir. `npx playwright install chromium`, `npm run build` ve `npm run test:postgres:browser` sırasıyla çalıştırılır. Test kendi yerel API ve web sunucularını başlatır. Tanımlı canlı veritabanı bağlantısı kullanılmaz. İki sekmeli işletme geçişini, satış rolü kısıtlarını, başarısız çıkıştan sonra tekrar denemeyi ve süresi bitmiş oturumun reddedilmesini de kontrol eder.
