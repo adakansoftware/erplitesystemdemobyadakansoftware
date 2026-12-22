@@ -157,7 +157,7 @@ export function Topbar() {
                       {notification.description}
                     </span>
                     <span className="text-[11px] text-muted-foreground">
-                      {notification.time} once
+                      {notification.time}
                     </span>
                   </DropdownMenuItem>
                 )) : (

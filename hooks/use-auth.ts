@@ -97,7 +97,7 @@ function updateSession(
   }
   if (changed) {
     pendingSessionRequest = null
-    setApiSession(currentUser?.tenantId ?? null, currentUser ? endSession : undefined)
+    setApiSession(currentUser, currentUser ? endSession : undefined)
   }
   authListeners.forEach((listener) => listener())
 }
@@ -218,6 +218,7 @@ export function useSessionSync() {
     window.addEventListener('storage', onStorage)
     window.addEventListener('pageshow', onPageShow)
     window.addEventListener('focus', revalidate)
+    document.addEventListener('visibilitychange', revalidate)
     const timer = window.setInterval(revalidate, 60_000)
     return () => {
       sessionChannel?.close()
@@ -225,6 +226,7 @@ export function useSessionSync() {
       window.removeEventListener('storage', onStorage)
       window.removeEventListener('pageshow', onPageShow)
       window.removeEventListener('focus', revalidate)
+      document.removeEventListener('visibilitychange', revalidate)
       window.clearInterval(timer)
     }
   }, [])
@@ -248,13 +250,12 @@ export function useAuth() {
       isAuthenticated: Boolean(state.currentUser),
       isAdmin: state.currentUser?.role === 'admin',
       isManager: ['admin', 'manager'].includes(state.currentUser?.role ?? ''),
-      login: async (tenantSlug: string, email: string, password: string) => {
+      login: async (tenantSlug: string, email: string, password: string, factor?: { challenge: string; code: string }) => {
         try {
-          const result = await api.post<{ user?: unknown }>('/auth/login', {
-            tenantSlug,
-            email,
-            password,
-          })
+          const result = await api.post<{ user?: unknown; requiresMfa?: boolean; challenge?: string }>(
+            factor ? '/auth/login/verify' : '/auth/login', factor ?? {tenantSlug, email, password},
+          )
+          if (result.requiresMfa && result.challenge) return { ok: false as const, challenge: result.challenge }
           const user = mapUser(result.user)
           if (!user) {
             if (!blockUnconfirmedSession()) endSession()

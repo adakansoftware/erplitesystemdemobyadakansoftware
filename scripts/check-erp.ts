@@ -151,10 +151,16 @@ async function main() {
   assert(sent.includes('invoice@example.org'))
   assert(sent.includes('other@example.org'))
   assert.equal(await remind('2026-12-14',mail,true),0)
-  const pay = () => call('/invoices/'+invoice.id+'/status',{status:'paid'},200,'PUT')
+  const [cashAccount] = await sql`select id from finance_accounts where tenant_id=${account.tenant_id} and currency='TRY' and type='cash' and active limit 1`
+  const linkedTask = await call('/crm/tasks',{ title:'Tahsilat takibi', relatedType:'invoice', relatedId:invoice.id },201)
+  assert.equal(linkedTask.relatedId,invoice.id)
+  await call('/invoices/'+invoice.id+'/status',{status:'paid'},409,'PUT')
+  await call('/invoices/'+invoice.id+'/status',{status:'paid',financeAccountId:'missing'},409,'PUT')
+  const pay = () => call('/invoices/'+invoice.id+'/status',{status:'paid',financeAccountId:cashAccount.id},200,'PUT')
   await Promise.all([pay(),pay()])
-  const payments = await sql`select id,amount from transactions where related_doc_id=${invoice.id}`
+  const payments = await sql`select id,amount,finance_account_id from transactions where related_doc_id=${invoice.id}`
   assert.equal(payments.length,1)
+  assert.equal(payments[0].finance_account_id,cashAccount.id)
   assert.equal(Number(payments[0].amount),48)
   await call('/finance/transactions/'+payments[0].id,undefined,409,'DELETE')
   await call('/invoices/'+invoice.id+'/status',{status:'cancelled'},409,'PUT')

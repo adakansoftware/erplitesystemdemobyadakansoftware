@@ -23,6 +23,7 @@ export type InvoiceLine = {
 
 export type Invoice = {
   id: string
+  currentAccountId?: string
   customer: string
   issueDate: string
   dueDate: string

@@ -1,0 +1,1 @@
+ALTER TABLE "tasks" ALTER COLUMN "related_id" SET DATA TYPE varchar(30);

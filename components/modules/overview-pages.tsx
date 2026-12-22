@@ -147,7 +147,7 @@ export function DashboardPageClient() {
     0,
   )
   const cashPosition = financeAccounts.reduce((sum, account) => {
-    return account.currency === 'TRY' ? sum + account.balance : sum
+    return account.active && account.currency === 'TRY' ? sum + account.balance : sum
   }, 0)
 
   return (

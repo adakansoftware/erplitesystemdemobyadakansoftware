@@ -64,6 +64,20 @@
       "when": 1794162000000,
       "tag": "0008_missing_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797892849506,
+      "tag": "0009_two_factor",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797924592166,
+      "tag": "0010_task_document_links",
+      "breakpoints": true
     }
   ]
 }

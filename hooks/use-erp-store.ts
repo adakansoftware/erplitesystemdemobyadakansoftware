@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { api, ApiError, getSessionSignal } from '@/lib/api/client'
 import { useCurrentAccounts } from '@/hooks/queries/use-current-accounts'
-import { useInvoices } from '@/hooks/queries/use-invoices'
+import { mapInvoice, useInvoices } from '@/hooks/queries/use-invoices'
 import { useProducts } from '@/hooks/queries/use-products'
 import {
   type AccountStatementRow,
@@ -30,7 +30,6 @@ import {
   invoiceStatusMeta,
   invoiceTotals,
   type Invoice,
-  type InvoiceLine,
 } from '@/lib/data/invoices'
 import {
   getStockStatus,
@@ -74,7 +73,7 @@ type StoreState = {
   deals: Deal[]
   companies: Company[]
   contacts: Contact[]
-  financeAccounts: FinanceAccount[]
+  financeAccounts: Array<FinanceAccount & { active: boolean }>
   transactions: FinanceTransaction[]
   warehouses: Warehouse[]
 }
@@ -216,31 +215,6 @@ function mapProduct(item: unknown): Product {
   }
 }
 
-function mapInvoiceLine(line: unknown): InvoiceLine {
-  const raw = asRecord(line)
-  return {
-    productId: raw.productId ? String(raw.productId) : undefined,
-    product: String(raw.product ?? ''),
-    quantity: Number(raw.quantity ?? 0),
-    unitPrice: Number(raw.unitPrice ?? 0),
-    taxRate: Number(raw.taxRate ?? 0),
-  }
-}
-
-function mapInvoice(item: unknown): Invoice {
-  const raw = asRecord(item)
-  return {
-    id: String(raw.id ?? ''),
-    customer: String(raw.customer ?? ''),
-    issueDate: String(raw.issueDate ?? ''),
-    dueDate: String(raw.dueDate ?? ''),
-    status: String(raw.status ?? 'draft') as Invoice['status'],
-    lines: Array.isArray(raw.lines) ? raw.lines.map(mapInvoiceLine) : [],
-    note: String(raw.note ?? ''),
-    relatedQuotation: raw.relatedQuotation ?? raw.relatedQuotationId ? String(raw.relatedQuotation ?? raw.relatedQuotationId) : undefined,
-  }
-}
-
 function mapQuotationLine(line: unknown): QuotationLine {
   const raw = asRecord(line)
   return {
@@ -311,6 +285,8 @@ function mapTask(item: unknown): Task {
     id: String(raw.id ?? ''),
     title: String(raw.title ?? ''),
     related: String(raw.related ?? ''),
+    relatedType: (raw.relatedType ?? undefined) as Task['relatedType'],
+    relatedId: raw.relatedId ? String(raw.relatedId) : undefined,
     due: String(raw.due ?? ''),
     priority: (raw.priority ?? 'medium') as Task['priority'],
     done: Boolean(raw.done),
@@ -345,6 +321,9 @@ function mapLead(item: unknown): Lead {
     id: String(raw.id ?? ''),
     name: String(raw.name ?? ''),
     company: String(raw.company ?? ''),
+    phone: String(raw.phone ?? ''),
+    email: String(raw.email ?? ''),
+    note: String(raw.note ?? ''),
     source: String(raw.source ?? ''),
     status: (raw.status ?? 'new') as Lead['status'],
     value: Number(raw.value ?? 0),
@@ -353,12 +332,13 @@ function mapLead(item: unknown): Lead {
   }
 }
 
-function mapFinanceAccount(item: unknown): FinanceAccount {
+function mapFinanceAccount(item: unknown): FinanceAccount & { active: boolean } {
   const raw = asRecord(item)
   return {
     id: String(raw.id ?? ''),
     name: String(raw.name ?? ''),
     type: raw.type === 'cash' ? 'cash' : 'bank',
+    active: raw.active !== false,
     bankName: raw.bankName ? String(raw.bankName) : undefined,
     iban: raw.iban ? String(raw.iban) : undefined,
     currency: String(raw.currency ?? 'TRY'),
@@ -464,12 +444,12 @@ async function refreshStore(only?: readonly CollectionName[] | 'initial') {
       load('quotations', 'Teklifler', '/quotations', true),
       load('purchases', 'Satin alma', '/purchase-orders', true),
       load('currentAccounts', 'Cari hesaplar', '/current-accounts', true),
-      load('tasks', 'Gorevler', '/crm/tasks'),
+      load('tasks', 'Gorevler', '/crm/tasks', true),
       load('stockMovements', 'Stok hareketleri', '/stock/movements'),
-      load('leads', 'Leads', '/crm/leads'),
-      load('deals', 'Anlasmalar', '/crm/deals'),
-      load('companies', 'Firmalar', '/crm/companies'),
-      load('contacts', 'Kontaklar', '/crm/contacts'),
+      load('leads', 'Leads', '/crm/leads', true),
+      load('deals', 'Anlasmalar', '/crm/deals', true),
+      load('companies', 'Firmalar', '/crm/companies', true),
+      load('contacts', 'Kontaklar', '/crm/contacts', true),
       load('financeAccounts', 'Kasa banka hesaplari', '/finance/accounts'),
       load('transactions', 'Finans hareketleri', '/finance/transactions', true),
       load('warehouses', 'Depolar', '/stock/warehouses'),
@@ -543,7 +523,7 @@ async function refreshStore(only?: readonly CollectionName[] | 'initial') {
     const quotationRows = rawQuotations.ok ? rawQuotations.data : []
     const taskRows = rawTasks.ok ? rawTasks.data : []
     const companyNameById = new Map(
-      companyRows.map((company) => {
+      (rawCompanies.ok ? companyRows : storeState.companies).map((company) => {
         const raw = asRecord(company)
         return [String(raw.id ?? ''), String(raw.name ?? '')] as const
       }),
@@ -561,6 +541,8 @@ async function refreshStore(only?: readonly CollectionName[] | 'initial') {
                 ? currentAccountMap.get(String(raw.currentAccountId)) ?? ''
                 : ''),
             stage: (raw.stage ?? 'lead') as Deal['stage'],
+            currentAccountId: raw.currentAccountId ? String(raw.currentAccountId) : undefined,
+            note: String(raw.note ?? ''),
             value: Number(raw.value ?? 0),
             owner: String(raw.owner ?? ''),
             closeDate: String(raw.closeDate ?? ''),
@@ -575,29 +557,41 @@ async function refreshStore(only?: readonly CollectionName[] | 'initial') {
             id: String(raw.id ?? ''),
             name: String(raw.name ?? ''),
             title: String(raw.title ?? ''),
-            company:
-              String(raw.company ?? '') ||
-              (raw.companyId ? companyNameById.get(String(raw.companyId)) ?? '' : ''),
+            companyId: raw.companyId ? String(raw.companyId) : undefined,
+            company: raw.companyId ? companyNameById.get(String(raw.companyId)) ?? '' : '',
+            note: String(raw.note ?? ''),
             email: String(raw.email ?? ''),
             phone: String(raw.phone ?? ''),
           }
         })
       : storeState.contacts
 
+    const contactCount = new Map<string, number>()
+    const openDealCount = new Map<string, number>()
+    for (const { companyId } of contacts) {
+      if (companyId) contactCount.set(companyId, (contactCount.get(companyId) ?? 0) + 1)
+    }
+    for (const { currentAccountId, stage } of deals) {
+      if (currentAccountId && stage !== 'won' && stage !== 'lost') {
+        openDealCount.set(currentAccountId, (openDealCount.get(currentAccountId) ?? 0) + 1)
+      }
+    }
     const companies = rawCompanies.ok
       ? companyRows.map((item) => {
           const raw = asRecord(item)
-          const companyName = String(raw.name ?? '')
+          const id = String(raw.id ?? '')
+          const currentAccountId = raw.currentAccountId ? String(raw.currentAccountId) : undefined
           return {
-            id: String(raw.id ?? ''),
-            name: companyName,
+            id,
+            name: String(raw.name ?? ''),
+            currentAccountId,
             sector: String(raw.sector ?? ''),
             city: String(raw.city ?? ''),
-            contacts: contacts.filter((contact) => contact.company === companyName).length,
-            openDeals: deals.filter(
-              (deal) =>
-                deal.customer === companyName && !['won', 'lost'].includes(deal.stage),
-            ).length,
+            phone: String(raw.phone ?? ''),
+            email: String(raw.email ?? ''),
+            website: String(raw.website ?? ''),
+            contacts: contactCount.get(id) ?? 0,
+            openDeals: currentAccountId ? openDealCount.get(currentAccountId) ?? 0 : 0,
           }
         })
       : storeState.companies
@@ -861,75 +855,39 @@ async function convertQuotationToInvoiceAction(quotationId: string) {
   return storeState.invoices.find((invoice) => invoice.id === result.invoiceId) ?? null
 }
 
-async function createInvoiceAction(payload: {
-  customer: string
-  issueDate: string
-  dueDate: string
-  note: string
-  status?: Invoice['status']
-  lines: InvoiceLine[]
-  relatedQuotation?: string
-}) {
-  const account = storeState.currentAccounts.find((item) => item.name === payload.customer)
-  const created = await api.post<{ id: string }>('/invoices', {
-    currentAccountId: account?.id,
-    customer: payload.customer,
-    issueDate: payload.issueDate,
-    dueDate: payload.dueDate,
-    note: payload.note,
-    status: payload.status ?? 'draft',
-    relatedQuotationId: payload.relatedQuotation,
-    lines: payload.lines.map((line) => ({
-      productId: productIdByName(storeState.products, line.product) || undefined,
-      product: line.product,
-      quantity: line.quantity,
-      unitPrice: line.unitPrice,
-      taxRate: line.taxRate,
-    })),
-  })
+type InvoiceDraft = Omit<Invoice, 'id' | 'status'> & { status?: 'draft' }
 
-  await refreshStore(['invoices', 'stockMovements'])
-  return storeState.invoices.find((invoice) => invoice.id === created.id)
+async function saveInvoiceDraft(payload: InvoiceDraft, id?: string) {
+  const { currentAccountId, relatedQuotation, ...draft } = payload
+  const body = {
+    ...draft,
+    status: 'draft',
+    // An explicit null clears the previous customer link when switching to free text.
+    currentAccountId: currentAccountId ?? null,
+    relatedQuotationId: id ? relatedQuotation : undefined,
+  }
+  const saved = id
+    ? await api.put<{ id: string }>(`/invoices/${id}`, body)
+    : await api.post<{ id: string }>('/invoices', body)
+  if (!saved?.id) throw new Error('Kayıt doğrulanamadı. Fatura listesini kontrol edin.')
+
+  await refreshStore(['stockMovements'])
+  // A failed list reload must not turn a confirmed write into a second submission.
+  return saved
 }
 
-async function updateInvoiceAction(
-  id: string,
-  payload: {
-    customer: string
-    issueDate: string
-    dueDate: string
-    note: string
-    status?: Invoice['status']
-    lines: InvoiceLine[]
-    relatedQuotation?: string
-  },
-) {
-  const account = storeState.currentAccounts.find((item) => item.name === payload.customer)
-  await api.put(`/invoices/${id}`, {
-    currentAccountId: account?.id,
-    customer: payload.customer,
-    issueDate: payload.issueDate,
-    dueDate: payload.dueDate,
-    note: payload.note,
-    status: payload.status ?? 'draft',
-    relatedQuotationId: payload.relatedQuotation,
-    lines: payload.lines.map((line) => ({
-      productId: productIdByName(storeState.products, line.product) || undefined,
-      product: line.product,
-      quantity: line.quantity,
-      unitPrice: line.unitPrice,
-      taxRate: line.taxRate,
-    })),
-  })
-
-  await refreshStore(['invoices', 'stockMovements'])
-  return storeState.invoices.find((invoice) => invoice.id === id) ?? null
+function createInvoiceAction(payload: InvoiceDraft) {
+  return saveInvoiceDraft(payload)
 }
 
-async function updateInvoiceStatusAction(id: string, status: Invoice['status']) {
-  await api.put(`/invoices/${id}/status`, { status })
-  await refreshStore(['invoices', 'stockMovements', 'financeAccounts', 'transactions'])
-  return storeState.invoices.find((invoice) => invoice.id === id) ?? null
+function updateInvoiceAction(id: string, payload: InvoiceDraft) {
+  return saveInvoiceDraft(payload, id)
+}
+
+async function updateInvoiceStatusAction(id: string, status: Invoice['status'], financeAccountId?: string) {
+  const updated = await api.put<{ id: string; status: Invoice['status'] }>(`/invoices/${id}/status`, { status, financeAccountId })
+  await refreshStore(status === 'paid' ? ['financeAccounts', 'transactions'] : ['stockMovements'])
+  return updated
 }
 
 async function createPurchaseOrderAction(payload: {
@@ -1021,6 +979,12 @@ async function deleteCurrentAccountAction(id: string) {
   await refreshStore(['currentAccounts'])
 }
 
+async function createFinanceAccountAction(payload: Omit<FinanceAccount, 'id' | 'balance'>) {
+  const created = mapFinanceAccount(await api.post('/finance/accounts', payload))
+  await refreshStore(['financeAccounts'])
+  return storeState.financeAccounts.find((account) => account.id === created.id) ?? created
+}
+
 async function createTransactionAction(payload: {
   date: string
   description: string
@@ -1030,7 +994,7 @@ async function createTransactionAction(payload: {
   amount: number
   currentAccountId?: string | null
 }) {
-  await api.post('/finance/transactions', {
+  const created = await api.post<{ id: string }>('/finance/transactions', {
     date: payload.date,
     description: payload.description,
     category: payload.category,
@@ -1041,13 +1005,15 @@ async function createTransactionAction(payload: {
   })
 
   await refreshStore(['transactions', 'financeAccounts'])
-  return storeState.transactions[0] ?? null
+  return storeState.transactions.find((row) => row.id === created.id) ?? mapTransaction(created)
 }
 
 async function createTaskAction(payload: Omit<Task, 'id' | 'done'> & { done?: boolean }) {
   const createdTask = await api.post<unknown>('/crm/tasks', {
     title: payload.title,
     related: payload.related,
+    relatedType: payload.relatedType,
+    relatedId: payload.relatedId,
     due: payload.due,
     priority: payload.priority,
     owner: payload.owner,
@@ -1134,9 +1100,17 @@ export function useErpCollections() {
     productsLoading,
   ])
 
+  const linkedDeals = useMemo(() => {
+    const names = new Map(queryCurrentAccounts.map(account => [account.id, account.name]))
+    return state.deals.map(deal => deal.currentAccountId
+      ? { ...deal, customer: names.get(deal.currentAccountId) ?? deal.currentAccountId }
+      : deal)
+  }, [state.deals, queryCurrentAccounts])
+
   const mergedState = useMemo(
     () => ({
       ...state,
+      deals: linkedDeals,
       products: queryProducts,
       invoices: queryInvoices,
       currentAccounts: queryCurrentAccounts,
@@ -1146,6 +1120,7 @@ export function useErpCollections() {
     }),
     [
       state,
+      linkedDeals,
       queryProducts,
       queryInvoices,
       queryCurrentAccounts,
@@ -1177,6 +1152,10 @@ export function useErpCollections() {
     return {
       ...mergedState,
       refresh: () => refreshStore(),
+      refreshCrm: (kind?: 'leads' | 'tasks' | 'deals' | 'companies' | 'contacts') =>
+        refreshStore(!kind ? ['tasks', 'leads', 'deals', 'companies', 'contacts']
+          : kind === 'leads' || kind === 'tasks' ? [kind] : ['deals', 'companies', 'contacts']),
+      refreshFinance: () => refreshStore(['financeAccounts', 'transactions']),
       getProductById: (id: string) =>
         mergedState.products.find((product) => product.id === id),
       getInvoiceById: (id: string) =>
@@ -1258,6 +1237,7 @@ export function useErpCollections() {
         await queryClient.invalidateQueries({ queryKey: ['current-accounts'] })
         return result
       },
+      createFinanceAccount: createFinanceAccountAction,
       createTransaction: async (...args: Parameters<typeof createTransactionAction>) => {
         const result = await createTransactionAction(...args)
         await queryClient.invalidateQueries({ queryKey: ['current-accounts'] })
@@ -1449,7 +1429,7 @@ export function useErpSearchResults(query: string) {
       badge: 'Firma',
       badgeVariant: 'secondary',
       score: 0,
-      searchableText: [company.id, company.name, company.sector, company.city].join(
+      searchableText: [company.id, company.name, company.sector, company.city, company.email, company.phone, company.website].join(
         ' ',
       ),
     }))

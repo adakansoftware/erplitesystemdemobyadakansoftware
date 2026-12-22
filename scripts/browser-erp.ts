@@ -9,6 +9,7 @@ import { makeWorkbook } from '../lib/excel'
 import { columns } from '../lib/product-import'
 import { sql } from '../server/db/client'
 import { hashPassword } from '../server/lib/auth'
+import { checkWorkflows } from './browser-workflows'
 
 async function main() {
   assert(process.env.ERP_TEST_RUN && process.env.DATABASE_URL?.startsWith('postgres://erp_test:'))
@@ -43,6 +44,11 @@ async function main() {
     await page.getByRole('button',{name:'Giriş yap'}).click()
     assert.equal((await login).status(),200,'Login HTTP status')
     await page.getByRole('heading',{name:'Genel Bakış'}).waitFor()
+    if (process.argv[2]) {
+      await checkWorkflows(page, process.argv[2])
+      assert.deepEqual(throttled, [], 'Workflow should stay within request limits')
+      return
+    }
     const nav = (name:string) => page.getByRole('link',{name,exact:true}).first().click()
     await nav('Ürünler')
     await page.getByRole('button',{name:'İçe aktar'}).click()
@@ -93,6 +99,7 @@ async function main() {
     assert.equal(await page.locator('a[href="/faturalar/yeni"]').count(),0)
     console.log('Browser + PostgreSQL: tenant header, account switch and sales permissions OK')
     await nav('Ürünler')
+    await page.getByRole('searchbox', {name:'Ürün ara'}).fill('UI-100')
     await page.getByText('UI-100',{exact:true}).waitFor()
     const otherPassword = 'Separate-company-test-2026'
     await sql`update users set password_hash=${await hashPassword(otherPassword)} where email='other@example.org'`

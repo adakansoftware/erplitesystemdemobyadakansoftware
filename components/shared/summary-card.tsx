@@ -18,11 +18,11 @@ export function SummaryCard({
   valueClassName,
 }: SummaryCardProps) {
   return (
-    <Card className="gap-0">
-      <CardContent className="flex items-center justify-between gap-3">
+    <Card className="min-w-0 gap-0 max-sm:py-3">
+      <CardContent className="flex flex-wrap items-center justify-between gap-2 max-sm:px-3">
         <div className="flex min-w-0 flex-col gap-1">
-          <span className="text-sm text-muted-foreground">{label}</span>
-          <span className={valueClassName ?? 'text-2xl font-semibold'}>
+          <span className="text-xs text-muted-foreground sm:text-sm">{label}</span>
+          <span className={`wrap-anywhere tabular-nums max-sm:text-base ${valueClassName ?? 'text-2xl font-semibold'}`}>
             {value}
           </span>
         </div>

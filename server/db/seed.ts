@@ -1,5 +1,6 @@
 import 'dotenv/config'
-import { db, sql as postgresClient } from './client'
+import * as schema from './schema'
+import { db as database, sql as postgresClient } from './client'
 import {
   companies as companiesTable,
   companySettings,
@@ -38,40 +39,26 @@ import { sql } from 'drizzle-orm'
 async function main() {
   const password = process.env.SEED_PASSWORD || (process.env.NODE_ENV === 'production' ? '' : 'demo123')
   if (!password || (process.env.NODE_ENV === 'production' && password.length < 12)) throw new Error('Set SEED_PASSWORD before seeding')
-  await db.execute(sql`truncate table
-    transactions,
-    finance_accounts,
-    purchase_order_lines,
-    purchase_orders,
-    invoice_lines,
-    invoices,
-    quotation_lines,
-    quotations,
-    tasks,
-    deals,
-    contacts,
-    companies,
-    leads,
-    stock_movements,
-    warehouses,
-    products,
-    product_categories,
-    current_accounts,
-    company_settings,
-    tenants,
-    users
-    restart identity cascade`)
+  await database.transaction(async db => {
+    // Only a fresh migration's placeholder tenant may be present. Never reset live records.
+    await db.execute(sql`lock table ${tenants} in share row exclusive mode nowait`)
+    const existing = await db.select().from(tenants).limit(2)
+    const [demo] = existing
+    const populated = 'Örnek veriler yalnızca boş veritabanına yüklenebilir.'
+    if (demo && (existing.length !== 1 || demo.slug !== 'demo' || demo.name !== 'Demo Tenant' ||
+      demo.plan !== 'starter' || !demo.active)) throw new Error(populated)
+    for (const table of Object.values(schema)) {
+      if (table !== tenants && (await db.execute(sql`select 1 from ${table} limit 1`)).length) {
+        throw new Error(populated)
+      }
+    }
+    const defaultTenant = demo ?? (await db.insert(tenants).values({ slug: 'demo', name: 'Demo Tenant' }).returning())[0]
+    await populate(db, defaultTenant, password)
+  })
+  logger.info('Örnek veriler yüklendi.')
+}
 
-  const [defaultTenant] = await db
-    .insert(tenants)
-    .values({
-      slug: 'demo',
-      name: 'Demo Tenant',
-      plan: 'starter',
-      active: true,
-    })
-    .returning()
-
+async function populate(db: Pick<typeof database, 'insert'>, defaultTenant: typeof tenants.$inferSelect, password: string) {
   const categoryMap = new Map<string, string>()
   for (const category of mockCategories) {
     const [row] = await db
@@ -220,6 +207,7 @@ async function main() {
   await db.insert(companiesTable).values(
     companies.map((company) => ({
       ...company,
+      currentAccountId: currentAccounts.find(account => account.name === company.name)?.id,
       tenantId: defaultTenant.id,
     })),
   )
@@ -349,8 +337,6 @@ async function main() {
       })),
     )
   }
-
-  logger.info('Seed tamamlandi')
 }
 
 main().catch((error) => {

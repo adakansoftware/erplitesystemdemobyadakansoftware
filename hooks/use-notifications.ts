@@ -3,6 +3,8 @@
 import { useMemo } from 'react'
 import { useAppSettings } from '@/hooks/use-app-settings'
 import { useErpCollections } from '@/hooks/use-erp-store'
+import { istanbulDate, needsStock } from '@/lib/data/follow-up'
+import { formatDate } from '@/lib/ui-meta'
 
 export type AppNotification = {
   id: string
@@ -16,21 +18,22 @@ export type AppNotification = {
 export function useNotifications() {
   const { settings } = useAppSettings()
   const { invoices, products, tasks } = useErpCollections()
+  const today = istanbulDate()
 
   return useMemo(() => {
     const nextNotifications: AppNotification[] = []
 
     if (settings.overdueInvoiceAlerts) {
       invoices
-        .filter((invoice) => invoice.status === 'overdue')
+        .filter((invoice) => invoice.status === 'overdue' || (invoice.status === 'sent' && invoice.dueDate < today))
         .slice(0, 4)
         .forEach((invoice) => {
           nextNotifications.push({
             id: `invoice-${invoice.id}`,
-            title: 'Vadesi gecen fatura',
+            title: 'Vadesi geçen fatura',
             description: `${invoice.id} - ${invoice.customer}`,
             href: `/faturalar/${invoice.id}`,
-            time: invoice.dueDate,
+            time: 'Vade · ' + formatDate(invoice.dueDate),
             variant: 'destructive',
           })
         })
@@ -38,7 +41,7 @@ export function useNotifications() {
 
     if (settings.lowStockAlerts) {
       products
-        .filter((product) => product.stock <= product.reorderPoint)
+        .filter(needsStock)
         .slice(0, 4)
         .forEach((product) => {
           nextNotifications.push({
@@ -46,26 +49,27 @@ export function useNotifications() {
             title: 'Kritik stok',
             description: `${product.name} - ${product.stock} ${product.unit}`,
             href: `/urunler/${product.id}`,
-            time: product.createdAt,
+            time: 'Kritik seviye · ' + product.reorderPoint + ' ' + product.unit,
             variant: 'warning',
           })
         })
     }
 
     tasks
-      .filter((task) => !task.done)
+      .filter((task) => !task.done && task.due && task.due <= today)
+      .sort((a, b) => a.due.localeCompare(b.due))
       .slice(0, 4)
       .forEach((task) => {
         nextNotifications.push({
           id: `task-${task.id}`,
-          title: 'Bugun vadesi olan gorev',
-          description: `${task.title} - ${task.owner}`,
+          title: task.due === today ? 'Bugün tamamlanacak görev' : 'Geciken görev',
+          description: [task.title, task.owner].filter(Boolean).join(' · '),
           href: `/gorevler#${task.id}`,
-          time: task.due,
+          time: 'Son tarih · ' + formatDate(task.due),
           variant: 'info',
         })
       })
 
-    return nextNotifications.slice(0, 8)
-  }, [invoices, products, settings.lowStockAlerts, settings.overdueInvoiceAlerts, tasks])
+    return nextNotifications
+  }, [invoices, products, settings.lowStockAlerts, settings.overdueInvoiceAlerts, tasks, today])
 }

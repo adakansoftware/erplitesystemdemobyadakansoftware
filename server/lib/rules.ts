@@ -187,6 +187,7 @@ export async function createInvoicePaymentTransaction(
   invoiceId: string,
   userId?: string,
   exec: DbExecutor = db,
+  financeAccountId?: string,
 ) {
   const [invoice] = await exec.select().from(invoices).where(eq(invoices.id, invoiceId))
   if (!invoice) {
@@ -200,21 +201,21 @@ export async function createInvoicePaymentTransaction(
   const total = Number(payment?.total ?? 0)
   if (total <= 0 || total >= 1e13) return 0
 
-  const [account] = await exec
-    .select()
+  if (!invoice.tenantId) return null
+  const accounts = await exec
+    .select({ id: financeAccounts.id })
     .from(financeAccounts)
     .where(
       and(
-        eq(financeAccounts.type, 'bank'),
+        financeAccountId ? eq(financeAccounts.id, financeAccountId) : eq(financeAccounts.type, 'bank'),
         eq(financeAccounts.currency, 'TRY'),
         eq(financeAccounts.active, true),
-        ...(invoice.tenantId ? [eq(financeAccounts.tenantId, invoice.tenantId)] : []),
+        eq(financeAccounts.tenantId, invoice.tenantId),
       ),
-    )
-
-  if (!account) {
-    return null
-  }
+    ).limit(2).for('share')
+  // Legacy callers may omit the target only when the bank is unambiguous.
+  if (accounts.length !== 1) return null
+  const [account] = accounts
 
   await insertWithGeneratedId(
     async () =>

@@ -58,8 +58,16 @@ export const rateLimitMiddleware = createMiddleware(async (c, next) => {
 })
 
 export const authRateLimit = createMiddleware(async (c, next) => {
-  const scope = c.req.path.endsWith('/refresh') ? 'refresh' : 'login'
+  const scope = c.req.path.endsWith('/refresh') ? 'refresh'
+    : c.req.path.endsWith('/login/verify') ? 'login-factor' : 'login'
   const success = await allowAuth(`auth:${scope}:${clientAddress(c) ?? 'anonymous'}`)
   if (!success) return fail(c, 429, 'Too many login attempts')
+  await next()
+})
+
+export const mfaRateLimit = createMiddleware(async (c, next) => {
+  if (c.req.method !== 'GET' && !await allowAuth(`factor:${c.get('user')?.id}:${c.req.path}`)) {
+    return fail(c, 429, 'Çok sayıda deneme yapıldı. 15 dakika sonra tekrar deneyin.')
+  }
   await next()
 })

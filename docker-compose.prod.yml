@@ -6,8 +6,14 @@ services:
       - pgdata:/var/lib/postgresql/data
     environment:
       POSTGRES_DB: erplite
-      POSTGRES_USER: ${DB_USER}
-      POSTGRES_PASSWORD: ${DB_PASS}
+      POSTGRES_USER: ${DB_USER:?Set DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASS:?Set DB_PASS}
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
     restart: unless-stopped
 
   redis:
@@ -16,12 +22,12 @@ services:
 
   api:
     build: .
-    command: node server/dist/server/index.js
     environment:
       DATABASE_URL: postgresql://${DB_USER}:${DB_PASS}@postgres:5432/erplite
       REDIS_URL: redis://redis:6379
       APP_ORIGIN: ${APP_ORIGIN:-http://localhost:3000}
       JWT_SECRET: ${JWT_SECRET:?Set a private JWT_SECRET}
+      MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:-}
       TRUST_PROXY: ${TRUST_PROXY:-0}
       BACKUP_DIR: /backups
       SMTP_HOST: ${SMTP_HOST:-}
@@ -33,8 +39,10 @@ services:
     volumes:
       - backups:/backups
     depends_on:
-      - postgres
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
     ports:
       - '127.0.0.1:3001:3001'
     restart: unless-stopped

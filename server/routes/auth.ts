@@ -13,17 +13,26 @@ import {
   hashPassword,
   hasAccountRole,
   signAccessToken,
+  signLoginChallenge,
+  verifyLoginChallenge,
   verifyToken,
   verifyPassword,
 } from '../lib/auth'
 import { fail, ok } from '../lib/http'
 import { authMiddleware } from '../middleware/auth'
 import { validate } from '../middleware/validate'
+import { verifyFactor } from '../lib/mfa'
+import { mfaRoutes } from './mfa'
 
 const loginSchema = z.object({
   tenantSlug: z.string().min(2).default('demo'),
   email: z.string().email(),
   password: z.string().min(6).max(256),
+})
+
+const factorSchema = z.object({
+  challenge: z.string().min(1).max(2048),
+  code: z.string().trim().min(1).max(40),
 })
 
 const passwordSchema = z.object({
@@ -32,6 +41,7 @@ const passwordSchema = z.object({
 })
 
 export const authRoutes = new Hono()
+authRoutes.route('/mfa', mfaRoutes)
 
 function getRefreshTokenFromRequest(c: Context) {
   return c.req.header('x-refresh-token') ?? getCookie(c, 'erp_refresh_token')
@@ -54,7 +64,29 @@ authRoutes.post('/login', validate(loginSchema, ['password']), async (c) => {
   if (!user || !user.active || !hasAccountRole(user.role) || !(await verifyPassword(body.password, user.passwordHash))) {
     return fail(c, 401, 'Invalid email or password')
   }
+  if (user.mfaSecret) {
+    return ok(c, { requiresMfa: true, challenge: await signLoginChallenge(user, tenant.id) })
+  }
+  return issueSession(c, user, tenant.id)
+})
 
+const retryLogin = 'Giriş doğrulaması sona erdi. Şifrenizle tekrar giriş yapın.'
+authRoutes.post('/login/verify', validate(factorSchema), async c => {
+  const body = c.get('validatedBody') as z.infer<typeof factorSchema>
+  const proof = await verifyLoginChallenge(body.challenge)
+  if (!proof) return fail(c, 401, retryLogin)
+  const [user] = await db.select().from(users)
+    .where(and(eq(users.id, proof.sub), eq(users.tenantId, proof.tenantId), eq(users.active, true)))
+  if (!user?.mfaSecret || !hasAccountRole(user.role) || proof.version !== user.updatedAt.toISOString()) {
+    return fail(c, 401, retryLogin)
+  }
+  const [tenant] = await db.select({ id: tenants.id }).from(tenants)
+    .where(and(eq(tenants.id, proof.tenantId), eq(tenants.active, true)))
+  if (!tenant) return fail(c, 401, retryLogin)
+  return issueSession(c, user, tenant.id, { code: body.code, version: proof.version })
+})
+
+async function issueSession(c: Context, user: typeof users.$inferSelect, tenantId: string, factor?: { code: string; version: string }) {
   const sid = randomUUID()
   const token = await signAccessToken({
     sid,
@@ -69,20 +101,34 @@ authRoutes.post('/login', validate(loginSchema, ['password']), async (c) => {
 
   const issued = await db.transaction(async tx => {
     // Serialize session creation with password changes and account deactivation.
-    const [active] = await tx.select({ id: users.id }).from(users).where(and(
-      eq(users.id, user.id), eq(users.tenantId, tenant.id), eq(users.active, true),
+    const [active] = await tx.select({
+      id: users.id,
+      mfaSecret: users.mfaSecret,
+      mfaLastCounter: users.mfaLastCounter,
+      mfaRecoveryHashes: users.mfaRecoveryHashes,
+      updatedAt: users.updatedAt,
+    }).from(users).where(and(
+      eq(users.id, user.id), eq(users.tenantId, tenantId), eq(users.active, true),
       eq(users.passwordHash, user.passwordHash), eq(users.role, user.role),
     )).for('update')
-    if (!active) return false
+    if (!active) return 'invalid'
+    if (Boolean(active.mfaSecret) !== Boolean(factor)) return 'invalid'
+    if (factor) {
+      if (active.updatedAt.toISOString() !== factor.version) return 'invalid'
+      const change = await verifyFactor(active, factor.code)
+      if (!change) return 'rejected'
+      await tx.update(users).set({ ...change, updatedAt: new Date() }).where(eq(users.id, active.id))
+    }
     await tx.insert(refreshTokens).values({
       userId: user.id,
       id: sid,
       token: refreshDigest(refreshToken),
       expiresAt: refreshExpiry,
     })
-    return true
+    return 'issued'
   })
-  if (!issued) return fail(c, 401, 'Invalid email or password')
+  if (issued === 'invalid') return fail(c, 401, retryLogin)
+  if (issued === 'rejected') return fail(c, 401, 'Doğrulama kodu geçersiz veya daha önce kullanılmış.')
 
   setCookie(c, 'erp_token', token, {
     httpOnly: true,
@@ -118,7 +164,7 @@ authRoutes.post('/login', validate(loginSchema, ['password']), async (c) => {
       tenantId: user.tenantId,
     },
   })
-})
+}
 
 authRoutes.post('/logout', async (c) => {
   const refreshToken = getRefreshTokenFromRequest(c)

@@ -19,10 +19,11 @@ function mapInvoiceLine(line: unknown): InvoiceLine {
   }
 }
 
-function mapInvoice(item: unknown): Invoice {
+export function mapInvoice(item: unknown): Invoice {
   const raw = asRecord(item)
   return {
     id: String(raw.id ?? ''),
+    currentAccountId: raw.currentAccountId ? String(raw.currentAccountId) : undefined,
     customer: String(raw.customer ?? ''),
     issueDate: String(raw.issueDate ?? ''),
     dueDate: String(raw.dueDate ?? ''),

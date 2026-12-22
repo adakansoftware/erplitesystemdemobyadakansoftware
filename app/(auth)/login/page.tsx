@@ -14,6 +14,10 @@ export default function LoginPage() {
   const [tenantSlug, setTenantSlug] = useState('demo')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [challenge, setChallenge] = useState('')
+  const needsCode = Boolean(challenge)
+  const [code, setCode] = useState('')
+  const [error, setError] = useState('')
 
   const [pending, setPending] = useState(false)
   const [retrying, setRetrying] = useState(false)
@@ -27,10 +31,17 @@ export default function LoginPage() {
   async function handleLogin() {
     if (pending || retrying) return
     setPending(true)
+    setError('')
     try {
-      const result = await login(tenantSlug.trim(), email.trim(), password)
+      const result = await login(tenantSlug.trim(), email.trim(), password, needsCode ? {challenge, code: code.trim()} : undefined)
       if (!result.ok) {
-        toast.error(result.message)
+        if (result.challenge !== undefined) {
+          setPassword('')
+          setChallenge(result.challenge)
+        } else {
+          setError(result.message)
+          setCode('')
+        }
         return
       }
       router.replace('/')
@@ -66,7 +77,7 @@ export default function LoginPage() {
           }}
           className="space-y-5 rounded-2xl border bg-card p-6 shadow-sm sm:p-8"
         >
-          <h1 className="text-xl font-semibold tracking-tight">Oturum aç</h1>
+          <h1 className="text-xl font-semibold tracking-tight">{needsCode ? 'İki adımlı doğrulama' : 'Oturum aç'}</h1>
           {logoutFailed && (
             <div className="space-y-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm">
               <p role="alert">
@@ -77,6 +88,15 @@ export default function LoginPage() {
               </Button>
             </div>
           )}
+          {needsCode ? (
+            <div className="space-y-4">
+              <p className="text-sm text-muted-foreground">3 dakika içinde uygulamanızdaki 6 haneli kodu veya tek kullanımlık kurtarma kodunu girin.</p>
+              <label className="block space-y-2 text-sm font-medium">Doğrulama kodu
+                <Input required autoFocus autoComplete="one-time-code" maxLength={40} value={code}
+                  onChange={event => setCode(event.target.value)} className="h-11 text-center font-mono tracking-wider" />
+              </label>
+            </div>
+          ) : <fieldset disabled={pending || retrying || !isReady} className="space-y-5">
           <label className="block space-y-2 text-sm font-medium">
             İşletme kodu
             <Input required className="h-10" value={tenantSlug} onChange={(event) => setTenantSlug(event.target.value)} />
@@ -89,9 +109,17 @@ export default function LoginPage() {
             Şifre
             <Input required className="h-10" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} />
           </label>
-          <Button className="h-10 w-full" type="submit" disabled={pending || retrying}>
-            {pending ? 'Giriş yapılıyor…' : 'Giriş yap'}
+          </fieldset>}
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          <Button className="h-10 w-full" type="submit" disabled={!isReady || pending || retrying}>
+            {pending ? 'Giriş yapılıyor…' : needsCode ? 'Doğrula ve giriş yap' : 'Giriş yap'}
           </Button>
+          {needsCode && <Button type="button" variant="ghost" className="w-full" disabled={pending} onClick={() => {
+            setChallenge('')
+            setCode('')
+            setPassword('')
+            setError('')
+          }}>Giriş bilgilerine dön</Button>}
         </form>
       </div>
     </main>

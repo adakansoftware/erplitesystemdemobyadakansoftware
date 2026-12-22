@@ -9,6 +9,9 @@ export type Lead = {
   value: number
   owner: string
   createdAt: string
+  email?: string
+  phone?: string
+  note?: string
 }
 
 export const leadStatusMeta: Record<
@@ -16,7 +19,7 @@ export const leadStatusMeta: Record<
   { label: string; variant: BadgeVariant }
 > = {
   new: { label: 'Yeni', variant: 'info' },
-  contacted: { label: 'Iletisimde', variant: 'warning' },
+  contacted: { label: 'İletişimde', variant: 'warning' },
   qualified: { label: 'Nitelikli', variant: 'success' },
   lost: { label: 'Kaybedildi', variant: 'destructive' },
 }
@@ -34,6 +37,8 @@ export type Deal = {
   id: string
   title: string
   customer: string
+  currentAccountId?: string
+  note?: string
   stage: 'lead' | 'proposal' | 'negotiation' | 'won' | 'lost'
   value: number
   owner: string
@@ -46,8 +51,8 @@ export const dealStageMeta: Record<
 > = {
   lead: { label: 'Aday', variant: 'secondary' },
   proposal: { label: 'Teklif', variant: 'info' },
-  negotiation: { label: 'Gorusme', variant: 'warning' },
-  won: { label: 'Kazanildi', variant: 'success' },
+  negotiation: { label: 'Görüşme', variant: 'warning' },
+  won: { label: 'Kazanıldı', variant: 'success' },
   lost: { label: 'Kaybedildi', variant: 'destructive' },
 }
 
@@ -64,6 +69,10 @@ export type Company = {
   name: string
   sector: string
   city: string
+  phone?: string
+  email?: string
+  website?: string
+  currentAccountId?: string
   contacts: number
   openDeals: number
 }
@@ -81,6 +90,8 @@ export type Contact = {
   name: string
   title: string
   company: string
+  companyId?: string
+  note?: string
   email: string
   phone: string
 }
@@ -97,6 +108,8 @@ export type Task = {
   id: string
   title: string
   related: string
+  relatedType?: 'lead' | 'deal' | 'company' | 'contact' | 'currentAccount' | 'invoice' | 'quotation' | 'purchaseOrder'
+  relatedId?: string
   due: string
   priority: 'high' | 'medium' | 'low'
   done: boolean
@@ -107,9 +120,9 @@ export const taskPriorityMeta: Record<
   Task['priority'],
   { label: string; variant: BadgeVariant }
 > = {
-  high: { label: 'Yuksek', variant: 'destructive' },
+  high: { label: 'Yüksek', variant: 'destructive' },
   medium: { label: 'Orta', variant: 'warning' },
-  low: { label: 'Dusuk', variant: 'secondary' },
+  low: { label: 'Düşük', variant: 'secondary' },
 }
 
 export const tasks: Task[] = [

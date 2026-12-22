@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
+import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -30,12 +31,23 @@ try {
   client = postgres(url, { max: 1 })
   await migrate(drizzle(client), { migrationsFolder: 'server/db/migrations' })
   const env = {...process.env, DATABASE_URL:url, ERP_TEST_RUN:dir, APP_ORIGIN:"", NODE_ENV:"test", SEED_PASSWORD:"demo123", ALLOW_DEMO_LOGIN:"1", JWT_SECRET:randomBytes(36).toString('hex'), SMTP_HOST:'', REDIS_URL:'', UPSTASH_REDIS_REST_URL:'', UPSTASH_REDIS_REST_TOKEN:'', BACKUP_DIR:join(dir,'backups')}
-  const run = (script) => execFileSync(process.execPath,['--import','tsx',script], { env, windowsHide:true, stdio:'inherit' })
+  env.MFA_ENCRYPTION_KEY = randomBytes(32).toString('hex')
+  const run = (script, ...args) => execFileSync(process.execPath,['--import','tsx',script,...args], { env, windowsHide:true, stdio:'inherit' })
   run('server/db/seed.ts')
   console.log('PostgreSQL migrations and seed OK')
+  const ids = await client`select id from users order by id`
+  const repeat = spawnSync(process.execPath, ['--import','tsx','server/db/seed.ts'], { env, windowsHide:true, encoding:'utf8' })
+  assert.equal(repeat.status, 1)
+  assert.match(repeat.stderr, /yalnızca boş veritabanına/)
+  assert.deepEqual(await client`select id from users order by id`, ids)
+  console.log('Repeated seeding blocked without replacing existing users OK')
   run('scripts/check-erp.ts')
   run('scripts/check-inventory.ts')
-  if (process.argv.includes('--browser')) run('scripts/browser-erp.ts')
+  run('scripts/check-mfa.ts')
+  if (process.argv.includes('--browser')) {
+    run('scripts/browser-erp.ts')
+    for (const scenario of ['sales', 'crm', 'security']) run('scripts/browser-erp.ts', scenario)
+  }
 } catch (error) {
   if (!started) {
     try { console.error(readFileSync(join(dir,'postgres.log'),'utf8').slice(-500)) } catch {}

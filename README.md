@@ -1,98 +1,58 @@
 # Adakan ERP Lite
 
-Adakan ERP Lite, CRM + ERP + finans modullerini tek panelde birlestiren Next.js ve Hono tabanli bir uygulamadir. Bu repo demo gorunumunden cikmis, canli API ve PostgreSQL uzerinden calisan cekirdek urun iskeletini icerir.
+Adakan ERP Lite müşteri ilişkileri, satış, stok ve finans işlemlerini tek panelde toplar. Web arayüzü Next.js 16 ve React 19, API Hono ve Drizzle ORM kullanır. Kayıtlar PostgreSQL'de tutulur.
 
-## Teknoloji
+## Yerel kurulum
 
-- Next.js 16 + React 19
-- Hono API
-- Drizzle ORM
-- PostgreSQL / Neon
-- TypeScript
+Node.js 24 ve PostgreSQL gerekir. Aşağıdaki komutlar PowerShell içindir.
 
-## Moduller
-
-- CRM: leads, musteriler, firmalar, anlasmalar, gorevler
-- ERP: urunler, stok, teklifler, faturalar, satin alma
-- Finans: kasa-banka, cari hesaplar, raporlar, ayarlar
-
-## Kurulum
-
-### 1. Bagimliliklari Yukle
-
-```bash
-pnpm install
+```powershell
+npm ci
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-Alternatif olarak:
+`.env` dosyasında `DATABASE_URL` alanını yerel PostgreSQL veritabanına yönlendirin. `JWT_SECRET` için özel, rastgele bir değer oluşturun. Yerel kullanımda Redis, Upstash ve SMTP ayarlarını boş bırakabilirsiniz.
 
-```bash
-npm install
-```
-
-### 2. Ortam Degiskenleri
-
-```bash
-copy .env.example .env
-```
-
-`.env` icinde en az su alanlari doldurun:
-
-- `DATABASE_URL`
-- `JWT_SECRET`
-- `REDIS_URL`
-- `UPSTASH_REDIS_REST_URL`
-- `UPSTASH_REDIS_REST_TOKEN`
-- `SMTP_HOST`
-- `SMTP_PORT`
-- `SMTP_USER`
-- `SMTP_PASS`
-- `SMTP_FROM`
-
-`DATABASE_URL` format ornegi:
-
-```bash
-postgresql://user:pass@host:5432/erplite
-```
-
-### 3. Veritabani
-
-```bash
-pnpm drizzle-kit migrate
-pnpm tsx --env-file=.env server/db/seed.ts
-```
-
-Repo scriptleriyle ayni islemler:
-
-```bash
+```powershell
 npm run db:migrate
-npm run db:seed
 ```
 
-### 4. Gelistirme
+Yalnızca boş bir deneme veritabanında örnek kullanıcıları ve kayıtları eklemek için `npm run db:seed` çalıştırın. Bu komut tüm verileri tek işlemde yükler. Daha önce veri eklenmişse kayıtları değiştirmeden durur.
 
-Iki terminal kullanin:
+API için bir terminalde `npm run dev:api:watch`, web için ikinci terminalde `npm run dev` çalıştırın. [Yerel giriş ekranını](http://localhost:3000/login) açın.
+
+## Mevcut kurulumları güncelleme
+
+1. Hedef veritabanını doğrulayın ve güncel yedeğini alın. Bağımlılıkları `npm ci` ile hazırlayın.
+2. API'yi güncellemeden önce hedef bağlantıyla `npm run db:migrate` çalıştırın. `0009_two_factor` kullanıcı tablosuna üç isteğe bağlı alan ekler. `0010_task_document_links` görev bağlantılarının uzunluk sınırını 30 karaktere çıkarır. Mevcut kullanıcılar için ikinci adım kapalı başlar.
+3. API ve web sürümlerini birlikte güncelleyin. Yeni bir kullanıcıyla giriş, fatura ve görev işlemlerini kontrol edin. Geri dönüş gerekirse eklenen sütunları koruyun. İki adımlı doğrulamayı etkinleştiren hesaplar varsa bu kontrolü destekleyen bir sürüm kullanın.
+
+`main` dalına gönderim GitHub Actions üzerinden testlerden sonra dağıtımı başlatır. Fly dağıtımı veritabanı geçişini otomatik çalıştırmaz. Hedef veritabanını dağıtımdan önce güncelleyin.
+
+### Docker Compose
+
+`DB_USER`, `DB_PASS`, `JWT_SECRET` ve `APP_ORIGIN` değerlerini tanımlayın. Compose bağlantı adresinde kullanıcı ve parola doğrudan kullanılır. Bağlantı adresinde özel anlamı olmayan karakterler seçin. Mevcut kurulumda PostgreSQL biriminin kullanıcı ve parolasını koruyun. Yedek aldıktan sonra aşağıdaki adımları sırayla uygulayın. Bir adım başarısız olursa sonraki adıma geçmeyin.
 
 ```bash
-pnpm dev
+docker compose -f docker-compose.prod.yml build api web
+docker compose -f docker-compose.prod.yml up -d --wait postgres redis
+docker compose -f docker-compose.prod.yml run --rm --no-deps api npm run db:migrate
+docker compose -f docker-compose.prod.yml up -d api web
 ```
 
-```bash
-pnpm tsx --env-file=.env watch server/index.ts
-```
+### İki adımlı doğrulama
 
-Repo scriptleriyle:
+Üretimde bu özelliği açmak için API sunucusunda `MFA_ENCRYPTION_KEY` tanımlayın. 32 rastgele baytın 64 onaltılık karakterlik karşılığını kullanın. Anahtarı `JWT_SECRET` değerinden bağımsız olarak oluşturun. Tüm API kopyalarında aynı değeri kullanın. Anahtarı veritabanı yedeğinden ayrı, güvenli bir yerde saklayın. Veritabanını geri yüklerken aynı anahtar gerekir. Geliştirmede alan boşsa anahtar `JWT_SECRET` üzerinden türetilir. Anahtar değişirse önceki doğrulama uygulaması kodları kullanılamaz.
 
-```bash
-npm run dev
-npm run dev:api:watch
-```
+**Ayarlar · Güvenlik** ekranında mevcut şifrenizle kurulumu başlatın. QR kodunu doğrulama uygulamasına ekleyin ve altı haneli kodu girin. Kurulum 10 dakika geçerlidir. Sekiz tek kullanımlık kurtarma kodunu güvenli bir yerde saklayın. Kodlar yalnızca oluşturuldukları anda gösterilir. Kurulum, kod yenileme veya özelliği kapatma diğer oturumları sonlandırır. Yedekten döndükten sonra kurtarma kodlarını yenileyin.
+
+API istemcisi `POST /api/auth/login` yanıtında `data.requiresMfa` görürse üç dakika içinde `data.challenge` değerini ve doğrulama veya kurtarma kodunu `POST /api/auth/login/verify` adresine `{ "challenge": "...", "code": "..." }` gövdesiyle gönderir. Oturum yalnızca ikinci adım başarıyla tamamlanınca açılır.
 
 ### Oturum ve üretim ayarları
 
 API ve web için APP_ORIGIN değerine tarayıcıdaki tam adresi protokol ve varsa port ile yazın. Sonda eğik çizgi kullanmayın. Üretimde NODE_ENV=production ve en az 32 karakterlik özel, rastgele bir JWT_SECRET gerekir. Örnek anahtar kabul edilmez. Geçişten sonra eski oturumlar yeniden giriş gerektirir.
 
-Üretimde varsayılan demo parolası engellenir. ALLOW_DEMO_LOGIN yalnızca izole tanıtım ortamlarında 1 yapılabilir. Yeni kullanıcı ve parola değişikliği için 12–256 karakter gerekir. SEED_PASSWORD sadece yeni kurulumdaki örnek kullanıcıları etkiler. Seed verileri silerek yeniden oluşturur. Mevcut hesapların parolalarını değiştirmek için seed çalıştırmayın.
+Üretimde varsayılan demo parolası engellenir. ALLOW_DEMO_LOGIN yalnızca izole tanıtım ortamlarında 1 yapılabilir. Yeni kullanıcı ve parola değişikliği için 12–256 karakter gerekir. SEED_PASSWORD sadece yeni kurulumdaki örnek kullanıcıları etkiler. Mevcut hesapların parolaları **Ayarlar · Güvenlik** ekranından değiştirilir.
 
 Ürün, depo, finans hesabı, satın alma ve fatura yazma işlemleri admin veya manager rolü gerektirir. Oturum kapatma ve parola değişikliği erişimi sonlandırır. WebSocket oturumları 30 saniyede bir yeniden kontrol edilir.
 
@@ -102,7 +62,16 @@ Desteklenen roller `admin`, `manager` ve `sales`. Eski `staff` hesaplarına geç
 
 Üretimde web adresi HTTPS olmalıdır. Yerel denemelerde `http://localhost:3000` ve HTTP üzerinden yerel döngü adresleri desteklenir. Docker Compose API portunu yalnızca `127.0.0.1:3001` üzerinde açar. Dış erişim için ters vekil sunucuda web trafiğini 3000 portuna ve `/ws` WebSocket bağlantılarını 3001 portuna yönlendirin.
 
-`TRUST_PROXY=0` varsayılan ayardır. Yalnızca web ve API portlarına doğrudan dış erişim kapalıysa ve güvenilir vekil sunucu gelen `X-Real-IP` başlığını istemcinin gerçek IP adresiyle değiştiriyorsa iki serviste de `TRUST_PROXY=1` kullanın. Next.js bu tek adresi API'ye iletir. Aksi halde aynı vekil üzerinden gelen giriş denemeleri ortak limiti kullanır. Veri istekleri, oturum kontrolü ve çıkış için doğrulanmış kullanıcı başına ayrı ayrı dakikada 60 istek sınırı uygulanır. Giriş ve oturum yenileme için kaynak adres başına ayrı ayrı 15 dakikada 5 deneme sınırı vardır.
+`TRUST_PROXY=0` varsayılan ayardır. Yalnızca web ve API portlarına doğrudan dış erişim kapalıysa ve güvenilir vekil sunucu gelen `X-Real-IP` başlığını istemcinin gerçek IP adresiyle değiştiriyorsa iki serviste de `TRUST_PROXY=1` kullanın. Next.js bu tek adresi API'ye iletir. Aksi halde aynı vekil üzerinden gelen giriş denemeleri ortak limiti kullanır. Veri istekleri, oturum kontrolü ve çıkış için doğrulanmış kullanıcı başına ayrı ayrı dakikada 60 istek sınırı uygulanır. Parola, ikinci adım ve oturum yenileme için kaynak adres başına ayrı ayrı 15 dakikada 5 deneme sınırı vardır.
+
+Aktif sekmede erişim süresi dolarsa tarayıcı oturumu yeniler. Kullanıcı, işletme ve rol aynıysa bekleyen okuma tekrar edilir. Web Locks destekli tarayıcılarda kaydetme isteği de bir kez yinelenebilir. Diğer tarayıcılarda form açık kalır ve kullanıcı kaydetmeyi yeniden başlatır. Çıkıştan sonra otomatik yenileme yapılmaz.
+
+### Günlük işlemler
+
+- **Müşteriler** ve **Firmalar** ekranlarından müşteri, kişi ve firma ekleyip düzenleyin. Kişileri firmalara, firmaları cari hesaplara bağlayın. Eski kayıtlarda bağlantı boşsa doğru hesabı elle seçin.
+- **Satış Hunisi** ekranında bir fırsat kartını açarak aşamasını değiştirin. **Görevler** ekranından fatura, teklif veya satın alma belgesi bağlayın. Faturadaki **Takip görevi ekle** düğmesi müşteriyi, vadeyi ve bağlantıyı doldurur.
+- **Yeni fatura** ekranında müşteri için cari kodu veya vergi numarası, ürün için SKU veya barkod girebilirsiniz. Aynı ismi kullanan kayıtlarda listeden doğru kodu seçin. **Kopyasını oluştur** yeni bir taslak açar. Stok ancak taslağı kaydettiğinizde ayrılır.
+- **Kasa & Banka** ekranından TL ve döviz hesapları oluşturun. Gelir ve giderleri hesap para biriminde kaydedin. Cari hesap bağlantısı ve TL özeti yalnızca TL hareketlerini kapsar. **Tahsilat al** işlemi için paranın girdiği aktif TL kasasını veya banka hesabını seçin. API istemcileri durum değişikliğinde `financeAccountId` göndermelidir. Hesap belirtilmezse yalnızca tek aktif TL bankası bulunan işletmelerde bu banka kullanılır.
 
 ### Stok ve belge kuralları
 
@@ -143,13 +112,13 @@ npm run test:coverage
 - Frontend istekleri `/api` uzerinden Next proxy ile backend'e gider.
 - Auth cookie tabanli calisir ve demo ile cekirdek urun ayni kod tabanini kullanir.
 - `server/dist` build ciktilari artik git'te tutulmaz; kaynak kod `server/` altindadir.
-- `vitest` konfiguru Windows ve CI ortaminda `server/dist` klasorunu dislar, coverage esigini %70 olarak uygular.
+- Vitest derlenmiş `server/dist` klasörünü dışarıda bırakır. `npm run test:coverage` kapsam raporunu üretir.
 - Playwright iskeleti `e2e/` altindadir ve varsayilan olarak `PLAYWRIGHT_BASE_URL` ya da `http://127.0.0.1:3000` kullanir.
 
 ## Excel, barkod ve raporlar
 
 - **Ürünler** ekranında yönetici rolüyle **İçe aktar** düğmesinden boş şablonu indirin. İlk sayfada en fazla 500 satır ve 3 MB desteklenir. Birim, ürün, SKU ve tutar alanları zorunludur. Barkodu metin, fiyatları ve miktarları sayı olarak kaydedin. Tekrarlı barkod veya SKU tüm işlemi durdurur. Yalnızca yeni kart oluşturulur. Başlangıç stoğu sıfırdır. Ürün dışa aktarımındaki kategori, durum ve stok sütunları bilgi amaçlıdır.
-- **Faturalar** ekranındaki Excel çıktısı arama ve durum filtresini izler. **Ürünler** ekranındaki çıktı tüm ürünleri kapsar.
+- **Faturalar** ekranındaki Excel çıktısı arama ve durum filtresini izler. **Ürünler** ekranındaki çıktı seçilen filtrelere uyan tüm sayfaları kapsar.
 - **Stok** ekranında **Barkod okut** seçeneği klavye gibi çalışan USB okuyucuyu veya elle girişi destekler. Yönetici depo, yön ve miktarı kontrol edip kaydeder. Aktif ürünler arasında tekil barkod gerekir. Aynı depodaki yetersiz bakiye çıkışı engeller.
 - **Raporlar** ekranında dönem, en son kayıt tarihine göre seçilir. **Kâr / zarar** sekmesi KDV hariç satışlardan eşleştirilebilen ürünlerin güncel maliyetini ve seçili TL giderlerini düşer. Maliyeti bilinmeyen satışları ayırır. Gider seçimleri bu görünüm için geçerlidir. Bu yönetim tahmini geçmiş maliyet değişimlerini ve vergi karşılıklarını içermez. **Nakit akışı** sekmesi TL hesaplarındaki giriş ve çıkışları işlem gününe göre gösterir. İki rapor da Excel formatında indirilebilir.
 
@@ -171,4 +140,4 @@ Hono API süreci çalışırken işler İstanbul saatine göre yürür. Kapalı 
 
 `npm run test:postgres` geçici bir PostgreSQL kümesi açar, migration ve örnek kayıtları uygular, API işlemlerini ve ayrı hedefe geri yüklemeyi kontrol eder. SMTP teslimatı test içinde taklit edilir. Windows x64 test bağımlılığı pakete dahildir. Diğer sistemlerde initdb ve pg_ctl komutlarını PATH üzerinde veya PG_BIN dizininde sağlayın.
 
-Tarayıcı kontrolü için Chromium ve üretim derlemesi gerekir. `npx playwright install chromium`, `npm run build` ve `npm run test:postgres:browser` sırasıyla çalıştırılır. Test kendi yerel API ve web sunucularını başlatır. Tanımlı canlı veritabanı bağlantısı kullanılmaz. İki sekmeli işletme geçişini, satış rolü kısıtlarını, başarısız çıkıştan sonra tekrar denemeyi ve süresi bitmiş oturumun reddedilmesini de kontrol eder.
+Tarayıcı kontrolü için Chromium ve üretim derlemesi gerekir. `npx playwright install chromium`, `npm run build` ve `npm run test:postgres:browser` sırasıyla çalıştırılır. Test kendi yerel API ve web sunucularını başlatır. Tanımlı canlı veritabanı bağlantısı kullanılmaz. Fatura ve tahsilat, CRM, firma ve kişi bağlantıları, oturum yenileme ve iki adımlı doğrulama akışlarını gerçek tarayıcıda sınar. İsteğe bağlı `ERP_TEST_SCREENSHOTS` dizinine masaüstü ve mobil örnek görüntüler kaydedilir. İki sekmeli işletme geçişini, satış rolü kısıtlarını, başarısız çıkıştan sonra tekrar denemeyi ve süresi bitmiş oturumun reddedilmesini de kontrol eder.

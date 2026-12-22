@@ -4,14 +4,15 @@ import { useAuth } from '@/hooks/use-auth'
 import { useListFilter } from '@/hooks/use-list-filter'
 import { dueWindow, istanbulDate } from '@/lib/data/follow-up'
 import { useInvoices } from '@/hooks/queries/use-invoices'
-import { InvoiceEditor } from './invoice-editor'
+import { InvoiceEditor, invoiceError } from './invoice-editor'
+import { CrmEditor } from './crm-editor'
 import { ArchiveTest } from './archive-test'
 import { ExcelExport } from './excel-actions'
 import Link from 'next/link'
 import { useParams } from 'next/navigation'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { ArrowLeft, Printer, Plus } from 'lucide-react'
+import { ArrowLeft, Copy, Printer, Plus } from 'lucide-react'
 import { PageHeader } from '@/components/shared/page-header'
 import {
   SectionCard,
@@ -19,6 +20,7 @@ import {
 import { SearchInput } from '@/components/shared/search-input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
   Table,
   TableBody,
@@ -140,46 +142,54 @@ export function NewInvoicePageClient() {
 export function InvoiceDetailPageClient() {
   const { isManager } = useAuth()
   const params = useParams<{ id: string }>()
-  const { getInvoiceById, hydrated, updateInvoiceStatus } = useErpCollections()
+  const { getInvoiceById, getProductById, updateInvoiceStatus, financeAccounts, refreshFinance } = useErpCollections()
+  const [confirm, setConfirm] = useState<'paid' | 'cancelled' | null>(null)
+  const [accountId, setAccountId] = useState('')
+  const accounts = financeAccounts.filter(account => account.active && account.currency === 'TRY')
+  const { isPending, isError, refetch } = useInvoices()
   const { settings } = useAppSettings()
   const invoice = getInvoiceById(params.id)
-  const [isEditing, setIsEditing] = useState(false)
-  if (hydrated && !invoice) {
+  const [editor, setEditor] = useState<'edit' | 'copy' | null>(null)
+  const [followUp, setFollowUp] = useState(false)
+  const [updating, setUpdating] = useState(false)
+  const statusRequest = useRef(false)
+  if (isPending) return <p role="status">Fatura yükleniyor…</p>
+  if (isError) {
+    return <div role="alert">Fatura yüklenemedi. <Button variant="outline" onClick={() => void refetch()}>Tekrar dene</Button></div>
+  }
+  if (!invoice) {
     return (
       <SectionCard
         title="Fatura Bulunamadı"
       >
-        <Button render={<Link href="/faturalar">Fatura listesine don</Link>} />
+        <Button render={<Link href="/faturalar">Fatura listesine dön</Link>} />
       </SectionCard>
     )
-  }
-
-  if (!invoice) {
-    return null
   }
 
   const currentInvoice = invoice
   const meta = invoiceStatusMeta[currentInvoice.status]
   const totals = invoiceTotals(currentInvoice.lines)
   const draftEditable = isManager && currentInvoice.status === 'draft'
-  if (isEditing && draftEditable) {
-    return <InvoiceEditor key={invoice.id} invoice={invoice} close={() => setIsEditing(false)} />
+  if ((editor === 'edit' && draftEditable) || (editor === 'copy' && isManager)) {
+    return <InvoiceEditor key={invoice.id} invoice={invoice} copy={editor === 'copy'} close={() => setEditor(null)} />
   }
 
   async function handleStatusChange(status: typeof currentInvoice.status) {
-    const updated = await updateInvoiceStatus(currentInvoice.id, status).catch((error: Error) => {
-      toast.error(error.message)
-      return false
-    })
-    if (updated === false) return
-
-    if (!updated) {
-      toast.error('Fatura durumu guncellenemedi')
-      return
+    if (statusRequest.current) return
+    statusRequest.current = true
+    setUpdating(true)
+    try {
+      const updated = await updateInvoiceStatus(currentInvoice.id, status, status === 'paid' ? accountId : undefined)
+      if (updated?.status !== status) throw new Error('Fatura durumu doğrulanamadı. Listeyi yenileyin.')
+      setConfirm(null)
+      toast.success('Fatura durumu güncellendi.')
+    } catch (error) {
+      toast.error(invoiceError(error))
+    } finally {
+      statusRequest.current = false
+      setUpdating(false)
     }
-
-    toast.success('Fatura durumu guncellendi')
-    setIsEditing(false)
   }
 
   return (
@@ -211,8 +221,13 @@ export function InvoiceDetailPageClient() {
       </Link>
       <PageHeader title={currentInvoice.id}>
         {draftEditable && (
-          <Button variant="outline" onClick={() => setIsEditing(true)}>
+          <Button variant="outline" disabled={updating} onClick={() => setEditor('edit')}>
             Düzenle
+          </Button>
+        )}
+        {isManager && (
+          <Button variant="outline" disabled={updating} onClick={() => setEditor('copy')}>
+            <Copy /> Kopyasını oluştur
           </Button>
         )}
         <Button variant="outline" onClick={() => window.print()}><Printer /> Yazdır / PDF</Button>
@@ -225,6 +240,11 @@ export function InvoiceDetailPageClient() {
               <div>
                 <p className="text-xs text-muted-foreground">Müşteri</p>
                 <h2 className="mt-1 text-lg font-semibold tracking-tight">{currentInvoice.customer}</h2>
+                {currentInvoice.currentAccountId && (
+                  <Link className="block text-sm text-primary" href={'/cari-hesaplar/' + currentInvoice.currentAccountId}>
+                    {currentInvoice.currentAccountId}
+                  </Link>
+                )}
                 {currentInvoice.relatedQuotation && <Link className="text-sm text-primary" href={'/teklifler/' + currentInvoice.relatedQuotation}>Teklif {currentInvoice.relatedQuotation}</Link>}
               </div>
               <div className="flex gap-5 text-sm">
@@ -239,6 +259,7 @@ export function InvoiceDetailPageClient() {
               <div key={index} className="flex items-center justify-between gap-3 border-b py-4 text-sm">
                 <div>
                   <p className="font-medium">{line.product}</p>
+                  {line.productId && <p className="text-xs text-muted-foreground">{getProductById(line.productId)?.sku || line.productId}</p>}
                   <p className="mt-1 text-xs text-muted-foreground">{line.quantity} × {formatCurrency(line.unitPrice)} · KDV %{line.taxRate}</p>
                 </div>
                 <span className="font-medium tabular-nums">{formatCurrency(line.quantity * line.unitPrice)}</span>
@@ -257,24 +278,62 @@ export function InvoiceDetailPageClient() {
         {draftEditable ? (
           <Button
             variant="default"
+            disabled={updating}
             onClick={() => void handleStatusChange('sent')}
           >
             Gönderildi olarak işaretle
           </Button>
         ) : null}
         {isManager && (currentInvoice.status === 'sent' || currentInvoice.status === 'overdue') ? (
-          <Button onClick={() => void handleStatusChange('paid')}>Tahsil edildi</Button>
+          <Button disabled={updating} onClick={() => { setAccountId(''); setConfirm('paid') }}>Tahsilat al</Button>
         ) : null}
+        {currentInvoice.status !== 'cancelled' && <Button variant="outline" disabled={updating} onClick={() => setFollowUp(true)}>
+          Takip görevi ekle
+        </Button>}
         {isManager && currentInvoice.status !== 'paid' && currentInvoice.status !== 'cancelled' ? (
           <Button
             variant="ghost" className="text-destructive"
-            onClick={() => void handleStatusChange('cancelled')}
+            disabled={updating}
+            onClick={() => setConfirm('cancelled')}
           >
             Faturayı iptal et
           </Button>
         ) : null}
           </aside>
         </div>
+      {followUp && <CrmEditor editor={{kind:'tasks',invoice:currentInvoice}} close={() => setFollowUp(false)} />}
+      <Dialog open={confirm !== null} onOpenChange={open => { if (!open && !updating) setConfirm(null) }}>
+        <DialogContent showCloseButton={!updating}>
+          <DialogHeader>
+            <DialogTitle>{confirm === 'paid' ? 'Tahsilat al' : 'Fatura iptal edilsin mi?'}</DialogTitle>
+            <DialogDescription>
+              {currentInvoice.id} · {currentInvoice.customer} · {formatCurrency(totals.total)}.{' '}
+              {confirm === 'paid' ? 'Tutarın tamamı seçtiğiniz hesaba gelir olarak kaydedilecek.'
+                : 'Fatura iptal edilecek ve varsa stok çıkışı geri alınacak. Bu işlem geri alınamaz.'}
+            </DialogDescription>
+          </DialogHeader>
+          {confirm === 'paid' && (accounts.length ? <label className="grid min-w-0 gap-2 text-sm font-medium">Tahsilat hesabı
+            <select required className="h-10 w-full min-w-0 rounded-lg border bg-background px-2" disabled={updating}
+              value={accountId} onChange={event => setAccountId(event.target.value)}>
+              <option value="">Kasa veya banka seçin</option>
+              {accounts.map(row => <option key={row.id} value={row.id}>{row.name} · {row.id}</option>)}
+            </select>
+          </label> : <div className="space-y-2 text-sm">Aktif TL hesabı bulunamadı.
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" onClick={() => void refreshFinance()}>Yenile</Button>
+              <Button variant="outline" render={<Link href="/kasa-banka">Kasa ve banka hesapları</Link>} />
+            </div>
+          </div>)}
+          <DialogFooter>
+            <Button variant="outline" disabled={updating} onClick={() => setConfirm(null)}>Vazgeç</Button>
+            <Button variant={confirm === 'paid' ? 'default' : 'destructive'}
+              disabled={updating || (confirm === 'paid' && !accounts.some(row => row.id === accountId))}
+              onClick={() => confirm && void handleStatusChange(confirm)}>
+              {confirm === 'paid' ? 'Tahsilatı kaydet' : 'İptali onayla'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   )
 }

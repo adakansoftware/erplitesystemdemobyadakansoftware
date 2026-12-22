@@ -119,6 +119,12 @@ async function main() {
     description:'Cari denemesi', type:'income', amount:10.25,
   }
   await call(transactions,{...entry,amount:0.001},400)
+  const [foreign] = await sql`select id from finance_accounts where currency='USD' and active limit 1`
+  await call(transactions, {...entry, financeAccountId:foreign.id}, 422)
+  const before = await call('/finance/summary')
+  await call(transactions, {...entry, financeAccountId:foreign.id, currentAccountId:null}, 201)
+  assert.deepEqual(await call('/finance/summary'),before)
+  console.log('Foreign currency excluded from TRY accounts and summary OK')
   const payment = await call(transactions,entry,201)
   await call(accountPath,undefined,409,'DELETE')
   await call(transactions+'/'+payment.id,undefined,200,'DELETE')

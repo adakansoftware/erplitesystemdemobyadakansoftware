@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { and, desc, eq, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, getTableColumns, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../db/client'
 import { requireActiveAccount } from '../lib/account'
@@ -10,7 +10,6 @@ import { cached, invalidate, tenantCacheKey, tenantCachePattern } from '../lib/c
 import { insertWithGeneratedId, nextSequenceId, nextTransactionId } from '../lib/ids'
 import { created, fail, ok } from '../lib/http'
 import { price } from '../lib/inventory'
-import { toNumber } from '../lib/serializers'
 import { requireRole } from '../middleware/auth'
 import { validate } from '../middleware/validate'
 
@@ -34,26 +33,23 @@ const transactionSchema = z.object({
 
 export const financeRoutes = new Hono()
 
+const accountLink = and(
+  eq(transactions.financeAccountId, financeAccounts.id),
+  eq(transactions.tenantId, financeAccounts.tenantId),
+)
+const signedAmount = sql`case when ${transactions.type} = 'income' then ${transactions.amount} else -${transactions.amount} end`
+
 financeRoutes.get('/accounts', async (c) => {
   const tenantId = c.get('tenantId')
-  const accounts = await db
-    .select()
-    .from(financeAccounts)
-    .where(tenantId ? eq(financeAccounts.tenantId, tenantId) : undefined)
-  const txs = await db
-    .select()
-    .from(transactions)
-    .where(tenantId ? eq(transactions.tenantId, tenantId) : undefined)
-  const result = accounts.map((account) => ({
-    ...account,
-    balance: txs
-      .filter((tx) => tx.financeAccountId === account.id)
-      .reduce(
-        (sum, tx) => sum + (tx.type === 'income' ? toNumber(tx.amount) : -toNumber(tx.amount)),
-        0,
-      ),
-  }))
-  return ok(c, result)
+  if (!tenantId) return fail(c, 403, 'Tenant scope required')
+  const accounts = await db.select({
+    ...getTableColumns(financeAccounts),
+    balance: sql<number>`coalesce(sum(${signedAmount}), 0)`.mapWith(Number),
+  }).from(financeAccounts).leftJoin(transactions, accountLink)
+    .where(eq(financeAccounts.tenantId, tenantId))
+    .groupBy(financeAccounts.id)
+    .orderBy(financeAccounts.name, financeAccounts.id)
+  return ok(c, accounts)
 })
 
 financeRoutes.post('/accounts', requireRole('admin', 'manager'), validate(financeAccountSchema), async (c) => {
@@ -93,9 +89,12 @@ financeRoutes.get('/transactions', async (c) => {
   const tenantId = c.get('tenantId')
   const accountId = c.req.query('accountId')
   const type = c.req.query('type')
-  const page = Math.max(1, Number(c.req.query('page') ?? 1))
+  const page = Number(c.req.query('page') ?? 1)
   const limit = Math.min(100, Number(c.req.query('limit') ?? 50))
   const offset = (page - 1) * limit
+  if (![page, limit].every(value => Number.isInteger(value) && value > 0) || offset > 2_147_483_647) {
+    return fail(c, 400, 'Geçersiz sayfa veya kayıt sayısı.')
+  }
   const filters: SQL[] = [
     tenantId ? eq(transactions.tenantId, tenantId) : undefined,
     accountId ? eq(transactions.financeAccountId, accountId) : undefined,
@@ -134,11 +133,14 @@ financeRoutes.post('/transactions', requireRole('admin', 'manager'), validate(tr
   const body = c.get('validatedBody') as z.infer<typeof transactionSchema>
   const tenantId = c.get('tenantId')
   if (!tenantId) return fail(c, 403, 'Tenant scope required')
-  const [financeAccount] = await db.select({ id: financeAccounts.id }).from(financeAccounts).where(and(
+  const [financeAccount] = await db.select({ id: financeAccounts.id, currency: financeAccounts.currency }).from(financeAccounts).where(and(
     eq(financeAccounts.id, body.financeAccountId), eq(financeAccounts.tenantId, tenantId), eq(financeAccounts.active, true),
   ))
 
   if (!financeAccount) return fail(c, 404, 'Finance account not found')
+  if (body.currentAccountId && financeAccount.currency !== 'TRY') {
+    return fail(c, 422, 'Cari hesaba yalnızca TL hareketleri bağlanabilir.')
+  }
   const buildValues = (id: string) => ({
     id,
     date: body.date,
@@ -208,34 +210,15 @@ financeRoutes.delete('/transactions/:id', requireRole('admin'), async (c) => {
 
 financeRoutes.get('/summary', async (c) => {
   const tenantId = c.get('tenantId')
+  if (!tenantId) return fail(c, 403, 'Tenant scope required')
   const summary = await cached(tenantCacheKey('finance:summary', tenantId), 60, async () => {
-    const accounts = await db
-      .select()
-      .from(financeAccounts)
-      .where(tenantId ? eq(financeAccounts.tenantId, tenantId) : undefined)
-    const txs = await db
-      .select()
-      .from(transactions)
-      .where(tenantId ? eq(transactions.tenantId, tenantId) : undefined)
-    const result = accounts.reduce(
-      (acc, account) => {
-        const balance = txs
-          .filter((tx) => tx.financeAccountId === account.id)
-          .reduce(
-            (sum, tx) =>
-              sum + (tx.type === 'income' ? toNumber(tx.amount) : -toNumber(tx.amount)),
-            0,
-          )
-
-        if (account.type === 'cash') acc.totalCash += balance
-        if (account.type === 'bank') acc.totalBank += balance
-        return acc
-      },
-      { totalCash: 0, totalBank: 0, netPosition: 0 },
-    )
-    result.netPosition = result.totalCash + result.totalBank
+    const [result] = await db.select({
+      totalCash: sql<number>`coalesce(sum(${signedAmount}) filter (where ${financeAccounts.type} = 'cash'), 0)`.mapWith(Number),
+      totalBank: sql<number>`coalesce(sum(${signedAmount}) filter (where ${financeAccounts.type} = 'bank'), 0)`.mapWith(Number),
+      netPosition: sql<number>`coalesce(sum(${signedAmount}), 0)`.mapWith(Number),
+    }).from(financeAccounts).innerJoin(transactions, accountLink)
+      .where(and(eq(financeAccounts.tenantId, tenantId), eq(financeAccounts.currency, 'TRY'), eq(financeAccounts.active, true)))
     return result
   })
-  summary.netPosition = summary.totalCash + summary.totalBank
   return ok(c, summary)
 })

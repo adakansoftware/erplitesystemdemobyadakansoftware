@@ -1,13 +1,17 @@
 'use client'
 
 import { useAuth } from '@/hooks/use-auth'
+import { useProducts } from '@/hooks/queries/use-products'
+import { SearchInput } from '@/components/shared/search-input'
+import { Skeleton } from '@/components/ui/skeleton'
+import { emptyFilters, filterProducts, productsPerPage } from './product-filter'
 import { parseDecimal } from './form-number'
 import { CatalogExcel } from './excel-actions'
 import Link from 'next/link'
 import { useParams, useRouter } from 'next/navigation'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { ArrowLeftRight, Package, Pencil, Plus, Warehouse } from 'lucide-react'
+import { ArrowLeftRight, ChevronLeft, ChevronRight, Package, Pencil, Plus, RotateCcw, Warehouse } from 'lucide-react'
 import { PageHeader } from '@/components/shared/page-header'
 import {
   DetailList,
@@ -74,111 +78,175 @@ function productNumbers(form: {
   return null
 }
 
+const filterStyle = 'h-9 min-w-0 truncate rounded-lg border border-input bg-card px-2 text-sm focus-visible:outline-ring'
+
 export function ProductsPageClient() {
   const { isManager } = useAuth()
-  const { products } = useErpCollections()
-  const lowStockCount = products.filter((item) => item.stock <= item.reorderPoint).length
-  const totalStockValue = products.reduce(
-    (sum, item) => sum + item.stock * item.costPrice,
-    0,
-  )
+  const { data: products = [], isLoading, isError, isFetching, refetch } = useProducts()
+  const [filters, setFilters] = useState(emptyFilters)
+  const [page, setPage] = useState(1)
+  const list = useRef<HTMLElement>(null)
+  const categories = useMemo(() => [...new Set(products.map(item => item.category || 'Kategorisiz'))]
+    .sort((a, b) => a.localeCompare(b, 'tr')), [products])
+  const filtered = useMemo(() => filterProducts(products, filters), [products, filters])
+  const pageCount = Math.max(1, Math.ceil(filtered.length / productsPerPage))
+  const currentPage = Math.min(page, pageCount)
+  const start = (currentPage - 1) * productsPerPage
+  const visible = filtered.slice(start, start + productsPerPage)
+  const hasFilters = Object.values(filters).some(Boolean)
+  const totalStockValue = products.reduce((sum, item) => sum + item.stock * item.costPrice, 0)
+
+  function changeFilters(patch: Partial<typeof filters>) {
+    setFilters(previous => ({ ...previous, ...patch }))
+    setPage(1)
+  }
+
+  function changePage(next: number) {
+    setPage(next)
+    list.current?.scrollIntoView({ block: 'start' })
+  }
 
   return (
     <>
-      <PageHeader
-        title="Ürünler"
-        description="Ürün kartları, fiyatlar ve stok durumu."
-      >
-        <CatalogExcel products={products} />
+      <PageHeader title="Ürünler" description="Ürün kartları, fiyatlar ve stok durumu.">
+        {!isLoading && (!isError || products.length > 0) && <CatalogExcel products={filtered} />}
         {isManager && <Button render={<Link href="/urunler/yeni"><Plus />Yeni ürün</Link>} />}
       </PageHeader>
+      {isLoading && (
+        <div role="status" className="space-y-3">
+          <span className="sr-only">Ürünler yükleniyor…</span>
+          <Skeleton className="h-24" />
+          <Skeleton className="h-64" />
+        </div>
+      )}
+      {isError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4 text-sm">
+          {products.length ? 'Liste güncellenemedi. Son kayıtlar gösteriliyor.' : 'Ürünler yüklenemedi.'}
+          <Button variant="outline" disabled={isFetching} onClick={() => void refetch()}>
+            {isFetching ? 'Yükleniyor…' : 'Tekrar dene'}
+          </Button>
+        </div>
+      )}
+      {!isLoading && !isError && products.length === 0 && (
+        <div className="flex flex-col items-center gap-2 rounded-xl border bg-card px-4 py-12 text-center">
+          <Package className="size-7 text-primary" />
+          <p className="font-medium">Henüz ürün yok</p>
+          {isManager && <p className="text-sm text-muted-foreground">Yeni ürün ekleyin veya Excel’den içe aktarın.</p>}
+        </div>
+      )}
+      {products.length > 0 && <>
+        <MetricGrid items={[
+          { label: 'Toplam ürün', value: formatNumber(products.length) },
+          { label: 'Aktif ürün', value: formatNumber(products.filter(item => item.status === 'active').length) },
+          { label: 'Stoku azalan aktif ürün', value: formatNumber(products.filter(item => item.status === 'active' && item.stock <= item.reorderPoint).length) },
+          { label: 'Stok maliyeti', value: formatCurrency(totalStockValue) },
+        ]} />
 
-      <MetricGrid
-        items={[
-          { label: 'Toplam Urun', value: formatNumber(products.length) },
-          {
-            label: 'Aktif Kart',
-            value: formatNumber(
-              products.filter((item) => item.status === 'active').length,
-            ),
-            badge: 'Canli',
-            badgeVariant: 'success',
-          },
-          {
-            label: 'Dusuk Stok',
-            value: formatNumber(lowStockCount),
-            badge: 'Takip',
-            badgeVariant: 'warning',
-          },
-          { label: 'Stok Maliyeti', value: formatCurrency(totalStockValue) },
-        ]}
-      />
-
-      <SectionCard
-        title="Urun Listesi"
-        description="Katalog, fiyat ve stok bilgileri ayni tabloda takip edilir."
-        contentClassName="px-0"
-      >
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="pl-6">Urun</TableHead>
-              <TableHead>Kategori</TableHead>
-              <TableHead>Marka</TableHead>
-              <TableHead>Stok</TableHead>
-              <TableHead className="text-right">Satis Fiyati</TableHead>
-              <TableHead>Durum</TableHead>
-              <TableHead className="pr-6 text-right">Kart</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {products.map((product) => {
-              const stockMeta = getStockStatus(product)
-              const statusMeta = productStatusMeta[product.status]
-
-              return (
-                <TableRow key={product.id}>
-                  <TableCell className="pl-6">
-                    <div className="flex flex-col">
-                      <span className="font-medium">{product.name}</span>
-                      <span className="text-xs text-muted-foreground">
-                        {product.sku}
-                      </span>
-                    </div>
-                  </TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {product.category}
-                  </TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {product.brand}
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex items-center gap-2">
-                      <span className="font-medium">
-                        {product.stock} {product.unit}
-                      </span>
-                      <Badge variant={stockMeta.variant}>{stockMeta.label}</Badge>
-                    </div>
-                  </TableCell>
-                  <TableCell className="text-right font-medium">
-                    {formatCurrency(product.salePrice)}
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
-                  </TableCell>
-                  <TableCell className="pr-6 text-right">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      render={<Link href={`/urunler/${product.id}`}>Incele</Link>}
-                    />
-                  </TableCell>
-                </TableRow>
-              )
-            })}
-          </TableBody>
-        </Table>
-      </SectionCard>
+        <section ref={list} className="scroll-mt-24" aria-label="Ürün listesi">
+          <SectionCard title="Ürün listesi" contentClassName="px-0"
+            action={<Button variant="ghost" size="sm" disabled={!hasFilters} onClick={() => changeFilters(emptyFilters)}>
+              <RotateCcw />Filtreleri temizle
+            </Button>}
+          >
+            <div className="grid grid-cols-2 gap-2 px-4 pb-4 sm:grid-cols-3 sm:px-6 xl:grid-cols-[minmax(16rem,2fr)_1fr_1fr_1fr]">
+              <SearchInput ariaLabel="Ürün ara" placeholder="Ürün adı, SKU veya barkod"
+                value={filters.query} onChange={query => changeFilters({ query })}
+                className="col-span-full xl:col-span-1" inputClassName="h-9" />
+              <select aria-label="Kategori" className={filterStyle + ' col-span-full sm:col-span-1'} value={filters.category}
+                onChange={event => changeFilters({ category: event.target.value })}>
+                <option value="">Tüm kategoriler</option>
+                {categories.map(category => <option key={category} value={category}>{category}</option>)}
+              </select>
+              <select aria-label="Stok durumu" className={filterStyle} value={filters.stock}
+                onChange={event => changeFilters({ stock: event.target.value })}>
+                <option value="">Tüm stoklar</option>
+                <option value="empty">Stok yok</option>
+                <option value="low">Düşük stok</option>
+                <option value="healthy">Yeterli stok</option>
+              </select>
+              <select aria-label="Kart durumu" className={filterStyle} value={filters.status}
+                onChange={event => changeFilters({ status: event.target.value })}>
+                <option value="">Tüm durumlar</option>
+                <option value="active">Aktif</option>
+                <option value="passive">Pasif</option>
+                <option value="draft">Taslak</option>
+                <option value="archived">Arşiv</option>
+              </select>
+            </div>
+            <div className="flex flex-wrap justify-between gap-2 border-y bg-muted/50 px-4 py-2 text-xs text-muted-foreground sm:px-6">
+              <span aria-live="polite" className="tabular-nums">
+                {filtered.length ? `${start + 1}–${start + visible.length} / ${formatNumber(filtered.length)} ürün` : '0 ürün'}
+              </span>
+              {hasFilters && <span>Excel’e filtrelenen ürünler aktarılır.</span>}
+            </div>
+            {visible.length === 0 ? (
+              <div className="space-y-1 p-8 text-center text-sm">
+                <p className="font-medium">Eşleşen ürün bulunamadı.</p>
+                <p className="text-muted-foreground">Aramayı değiştirin veya filtreleri temizleyin.</p>
+              </div>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="pl-4 sm:pl-6">Ürün</TableHead>
+                    <TableHead className="hidden lg:table-cell">Kategori</TableHead>
+                    <TableHead className="hidden xl:table-cell">Marka</TableHead>
+                    <TableHead>Stok</TableHead>
+                    <TableHead className="hidden text-right sm:table-cell">Satış fiyatı</TableHead>
+                    <TableHead className="hidden pr-6 text-right md:table-cell">Durum</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {visible.map(product => {
+                    const stockMeta = getStockStatus(product)
+                    const statusMeta = productStatusMeta[product.status]
+                    return (
+                      <TableRow key={product.id}>
+                        <TableCell className="max-w-44 whitespace-normal pl-4 sm:max-w-72 sm:pl-6">
+                          <Link href={`/urunler/${product.id}`} className="font-medium wrap-anywhere hover:text-primary hover:underline">
+                            {product.name}
+                          </Link>
+                          <div className="mt-0.5 flex flex-wrap gap-x-2 font-mono text-xs text-muted-foreground">
+                            <span className="wrap-anywhere">{product.sku}</span>
+                            {product.barcode && <span className="wrap-anywhere">{product.barcode}</span>}
+                          </div>
+                          <span className="mt-1 block font-medium tabular-nums sm:hidden">{formatCurrency(product.salePrice)}</span>
+                          {product.status !== 'active' && <span className="block text-xs text-muted-foreground md:hidden">
+                            {product.status === 'archived' ? 'Arşiv' : statusMeta.label}
+                          </span>}
+                        </TableCell>
+                        <TableCell className="hidden max-w-40 truncate text-muted-foreground lg:table-cell">{product.category || 'Kategorisiz'}</TableCell>
+                        <TableCell className="hidden max-w-36 truncate text-muted-foreground xl:table-cell">{product.brand || '—'}</TableCell>
+                        <TableCell className="pr-4">
+                          <div className="flex flex-col items-start gap-1 xl:flex-row xl:items-center xl:gap-2">
+                            <span className="font-medium tabular-nums">{formatNumber(product.stock)} {product.unit}</span>
+                            <Badge variant={stockMeta.variant}>{stockMeta.label}</Badge>
+                          </div>
+                        </TableCell>
+                        <TableCell className="hidden text-right font-medium tabular-nums sm:table-cell">{formatCurrency(product.salePrice)}</TableCell>
+                        <TableCell className="hidden pr-6 text-right md:table-cell">
+                          <Badge variant={statusMeta.variant}>{product.status === 'archived' ? 'Arşiv' : statusMeta.label}</Badge>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            )}
+            {pageCount > 1 && (
+              <nav aria-label="Ürün sayfaları" className="flex items-center justify-between gap-2 border-t px-4 pt-4 text-sm sm:px-6">
+                <Button variant="outline" aria-label="Önceki sayfa" disabled={currentPage === 1} onClick={() => changePage(currentPage - 1)}>
+                  <ChevronLeft />Önceki
+                </Button>
+                <span className="tabular-nums">{currentPage} / {pageCount}</span>
+                <Button variant="outline" aria-label="Sonraki sayfa" disabled={currentPage === pageCount} onClick={() => changePage(currentPage + 1)}>
+                  Sonraki<ChevronRight />
+                </Button>
+              </nav>
+            )}
+          </SectionCard>
+        </section>
+      </>}
     </>
   )
 }

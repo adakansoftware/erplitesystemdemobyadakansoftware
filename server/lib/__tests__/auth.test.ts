@@ -3,6 +3,8 @@ import {
   createRefreshToken,
   hashPassword,
   signAccessToken,
+  signLoginChallenge,
+  verifyLoginChallenge,
   validateAuthConfig,
   verifyPassword,
   verifyToken,
@@ -30,6 +32,24 @@ describe('auth helpers', () => {
     const token = await signAccessToken({ id: '1', email: 'a@b.com', role: 'admin' })
     const payload = await verifyToken(token)
     expect(payload.email).toBe('a@b.com')
+  })
+
+  it('limits a password proof to the login step and expires it after three minutes', async () => {
+    vi.stubEnv('JWT_SECRET', createRefreshToken())
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const id = 'dd1c97c1-4609-4cf4-9d71-fbd50e85d686'
+      const tenantId = '74639ec1-65ec-4d36-96de-7033f654e93a'
+      const updatedAt = new Date()
+      const challenge = await signLoginChallenge({ id, updatedAt }, tenantId)
+      expect(await verifyLoginChallenge(challenge)).toEqual({ sub: id, version: updatedAt.toISOString(), tenantId })
+      await expect(verifyToken(challenge)).rejects.toThrow()
+      expect(await verifyLoginChallenge(await signAccessToken({id, tenantId}))).toBeNull()
+      vi.setSystemTime(Date.now() + 180_000)
+      expect(await verifyLoginChallenge(challenge)).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('creates random refresh tokens', () => {

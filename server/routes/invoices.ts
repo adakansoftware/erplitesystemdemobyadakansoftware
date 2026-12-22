@@ -151,11 +151,12 @@ invoicesRoutes.post('/', requireRole('admin', 'manager'), validate(invoiceSchema
 
 const invoiceStatusSchema = z.object({
   status: z.enum(['draft', 'sent', 'paid', 'overdue', 'cancelled']),
+  financeAccountId: z.string().trim().min(1).max(20).optional(),
 })
 
 invoicesRoutes.put('/:id/status', requireRole('admin', 'manager'), validate(invoiceStatusSchema), async (c) => {
   const id = c.req.param('id')
-  const body = c.get('validatedBody') as { status: 'draft' | 'sent' | 'paid' | 'overdue' | 'cancelled' }
+  const body = c.get('validatedBody') as z.infer<typeof invoiceStatusSchema>
   const tenantId = c.get('tenantId')
   if (!tenantId) return fail(c, 403, 'Tenant scope required')
   const result = await saveDocument(async tx => {
@@ -178,8 +179,8 @@ invoicesRoutes.put('/:id/status', requireRole('admin', 'manager'), validate(invo
     } else if (body.status === 'cancelled') {
       await removeInvoiceStock(id, tenantId, tx)
     }
-    const amount = body.status === 'paid' ? await createInvoicePaymentTransaction(id, userId, tx) : 0
-    if (amount === null) return { error: 'Tahsilat için aktif TL banka hesabı gerekli.', code: 409 as const }
+    const amount = body.status === 'paid' ? await createInvoicePaymentTransaction(id, userId, tx, body.financeAccountId) : 0
+    if (amount === null) return { error: 'Tahsilat için aktif bir TL kasa veya banka hesabı seçin.', code: 409 as const }
     if (body.status === 'paid' && !amount) return { error: 'Geçersiz tahsilat tutarı.', code: 422 as const }
     await tx.update(invoices).set({ status: body.status, updatedAt: new Date() }).where(eq(invoices.id, invoice.id))
     return { amount, invoice }

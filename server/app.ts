@@ -62,6 +62,7 @@ app.use('*', bodyLimit({ maxSize: 2 * 1024 * 1024 }))
 app.use('*', logger())
 
 app.use('/auth/login', authRateLimit)
+app.use('/auth/login/verify', authRateLimit)
 app.use('/auth/refresh', authRateLimit)
 app.route('/auth', authRoutes)
 

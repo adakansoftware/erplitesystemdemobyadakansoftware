@@ -1,358 +1,250 @@
 import { Hono } from 'hono'
-import { and, eq, ilike, sql } from 'drizzle-orm'
+import { and, desc, eq, ilike, sql } from 'drizzle-orm'
+import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import { z } from 'zod'
 import { db } from '../db/client'
-import { companies, contacts, currentAccounts, deals, leads, tasks, users } from '../db/schema'
+import { companies, contacts, currentAccounts, deals, invoices, leads, purchaseOrders, quotations, tasks, users } from '../db/schema'
 import { created, fail, ok } from '../lib/http'
 import { insertWithGeneratedId, nextSequenceId } from '../lib/ids'
+import { price } from '../lib/inventory'
 import { requireRole } from '../middleware/auth'
 import { validate } from '../middleware/validate'
 
-async function ensureCurrentAccountBelongsToTenant(
-  tenantId: string | undefined,
-  currentAccountId: string | null | undefined,
-) {
-  if (!tenantId || !currentAccountId) return true
+const title = z.string().trim().min(1).max(255)
+const optionalText = (length: number) => z.string().trim().max(length).nullish()
+const email = z.union([z.string().trim().email().max(255), z.literal('')]).nullish()
+const referenceId = z.string().trim().min(1).max(20).nullish()
+const calendarDate = z.union([
+  z.iso.date().refine(value => !value.startsWith('0000-')),
+  z.literal('').transform(() => null),
+]).nullish()
 
-  const [account] = await db
-    .select({ id: currentAccounts.id })
-    .from(currentAccounts)
-    .where(and(eq(currentAccounts.id, currentAccountId), eq(currentAccounts.tenantId, tenantId)))
+// Only insert defaults on creation. A stage change must preserve amounts and other fields.
+const leadSchema = z.object({
+  name: title,
+  company: optionalText(255),
+  source: optionalText(100),
+  status: z.enum(['new', 'contacted', 'qualified', 'lost']).optional(),
+  value: price.optional(),
+  owner: optionalText(255),
+  phone: optionalText(30),
+  email,
+  note: optionalText(10_000),
+})
 
-  return Boolean(account)
+const companySchema = z.object({
+  name: title,
+  sector: optionalText(100),
+  city: optionalText(100),
+  phone: optionalText(30),
+  email,
+  website: optionalText(255),
+  currentAccountId: referenceId,
+})
+
+const contactSchema = z.object({
+  name: title,
+  title: optionalText(100),
+  companyId: referenceId,
+  email,
+  phone: optionalText(30),
+  note: optionalText(10_000),
+})
+
+const dealSchema = z.object({
+  title,
+  currentAccountId: referenceId,
+  stage: z.enum(['lead', 'proposal', 'negotiation', 'won', 'lost']).optional(),
+  value: price.optional(),
+  owner: optionalText(255),
+  closeDate: calendarDate,
+  note: optionalText(10_000),
+})
+
+const relatedTables = {
+  lead: leads,
+  deal: deals,
+  company: companies,
+  contact: contacts,
+  currentAccount: currentAccounts,
+  invoice: invoices,
+  quotation: quotations,
+  purchaseOrder: purchaseOrders,
 }
 
-async function ensureCompanyBelongsToTenant(tenantId: string | undefined, companyId: string | null | undefined) {
-  if (!tenantId || !companyId) return true
+const taskSchema = z.object({
+  title,
+  related: optionalText(255),
+  relatedType: z.enum(Object.keys(relatedTables) as (keyof typeof relatedTables)[]).nullish(),
+  relatedId: z.string().trim().min(1).max(30).nullish(),
+  due: calendarDate,
+  priority: z.enum(['high', 'medium', 'low']).optional(),
+  owner: optionalText(255),
+  assignedTo: z.uuid().nullish(),
+  done: z.boolean().optional(),
+})
 
-  const [company] = await db
-    .select({ id: companies.id })
-    .from(companies)
-    .where(and(eq(companies.id, companyId), eq(companies.tenantId, tenantId)))
-
-  return Boolean(company)
+function hasReferencePair({ relatedType, relatedId }: Record<string, unknown>) {
+  return (relatedType === undefined && relatedId === undefined) ||
+    (relatedType === null && relatedId === null) ||
+    Boolean(relatedType && relatedId)
 }
 
-async function ensureAssignedUserBelongsToTenant(
-  tenantId: string | undefined,
-  assignedTo: string | null | undefined,
-) {
-  if (!tenantId || !assignedTo) return true
+type CrmTable = typeof leads | typeof deals | typeof companies | typeof contacts | typeof tasks
+type CrmFields = Partial<z.infer<typeof taskSchema> & z.infer<typeof companySchema> &
+  z.infer<typeof contactSchema> & z.infer<typeof leadSchema> & z.infer<typeof dealSchema>>
 
-  const [user] = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(and(eq(users.id, assignedTo), eq(users.tenantId, tenantId)))
-
-  return Boolean(user)
+async function checkReferences(tenantId: string, body: CrmFields) {
+  if (body.currentAccountId) {
+    const [account] = await db.select({ id: currentAccounts.id }).from(currentAccounts)
+      .where(and(eq(currentAccounts.id, body.currentAccountId), eq(currentAccounts.tenantId, tenantId),
+        eq(currentAccounts.active, true)))
+    if (!account) return 'Aktif cari hesap bulunamadı.'
+  }
+  if (body.companyId) {
+    const [company] = await db.select({ id: companies.id }).from(companies)
+      .where(and(eq(companies.id, body.companyId), eq(companies.tenantId, tenantId)))
+    if (!company) return 'Şirket bulunamadı.'
+  }
+  if (body.assignedTo) {
+    const [user] = await db.select({ id: users.id }).from(users)
+      .where(and(eq(users.id, body.assignedTo), eq(users.tenantId, tenantId), eq(users.active, true)))
+    if (!user) return 'Aktif kullanıcı bulunamadı.'
+  }
+  if (body.relatedType && body.relatedId) {
+    const table = relatedTables[body.relatedType]
+    const [related] = await db.select({ id: table.id }).from(table)
+      .where(and(eq(table.id, body.relatedId), eq(table.tenantId, tenantId),
+        table === currentAccounts ? eq(currentAccounts.active, true) : undefined))
+    if (!related) return 'İlgili kayıt bulunamadı.'
+  }
 }
 
-function crudRoutes<T extends z.ZodTypeAny>(
-  app: Hono,
+function rowValues(body: CrmFields) {
+  return {
+    ...body,
+    ...(body.value === undefined ? {} : { value: String(body.value) }),
+    ...(body.done === undefined ? {} : { doneAt: body.done ? new Date() : null }),
+  }
+}
+
+export const crmRoutes = new Hono()
+
+function crudRoutes(
   base: string,
-  table: any,
-  schema: T,
+  table: CrmTable,
+  schema: z.ZodObject,
   idPrefix: string,
-  searchColumn?: any,
+  searchColumn: AnyPgColumn,
+  missing: string,
+  defaults: CrmFields = {},
 ) {
-  app.get(base, async (c) => {
+  crmRoutes.get(base, async (c) => {
     const tenantId = c.get('tenantId')
-    const search = c.req.query('search')
-    const page = Math.max(1, Number(c.req.query('page') ?? 1))
+    if (!tenantId) return fail(c, 403, 'Tenant scope required')
+    const search = c.req.query('search')?.trim()
+    const page = Number(c.req.query('page') ?? 1)
     const limit = Math.min(100, Number(c.req.query('limit') ?? 50))
     const offset = (page - 1) * limit
-    const whereClause = and(
-      ...(tenantId && 'tenantId' in table ? [eq(table.tenantId, tenantId)] : []),
-      ...(search && searchColumn ? [ilike(searchColumn, `%${search}%`)] : []),
-    )
+    if (![page, limit].every(value => Number.isInteger(value) && value > 0) || offset > 2_147_483_647) {
+      return fail(c, 400, 'Geçersiz sayfa veya kayıt sayısı.')
+    }
+    const where = and(eq(table.tenantId, tenantId), search ? ilike(searchColumn, `%${search}%`) : undefined)
     const [items, countResult] = await Promise.all([
-      db.select().from(table).where(whereClause).limit(limit).offset(offset),
-      db.select({ count: sql<string>`count(*)` }).from(table).where(whereClause),
+      db.select().from(table).where(where).orderBy(desc(table.createdAt), table.id).limit(limit).offset(offset),
+      db.select({ count: sql<string>`count(*)` }).from(table).where(where),
     ])
     const total = Number(countResult[0]?.count ?? 0)
     return ok(c, items, { total, page, limit, pages: Math.ceil(total / limit) })
   })
 
-  app.post(base, validate(schema), async (c) => {
-    const body = c.get('validatedBody') as z.infer<T>
+  const createSchema = table === tasks ? schema.refine(hasReferencePair) : schema
+  crmRoutes.post(base, validate(createSchema), async (c) => {
     const tenantId = c.get('tenantId')
-    if (base === '/companies' && !await ensureCurrentAccountBelongsToTenant(tenantId, (body as { currentAccountId?: string | null }).currentAccountId)) {
-      return fail(c, 404, 'Current account not found')
-    }
-    if (base === '/contacts' && !await ensureCompanyBelongsToTenant(tenantId, (body as { companyId?: string | null }).companyId)) {
-      return fail(c, 404, 'Company not found')
-    }
-    if (base === '/deals' && !await ensureCurrentAccountBelongsToTenant(tenantId, (body as { currentAccountId?: string | null }).currentAccountId)) {
-      return fail(c, 404, 'Current account not found')
-    }
-    if (base === '/tasks' && !await ensureAssignedUserBelongsToTenant(tenantId, (body as { assignedTo?: string | null }).assignedTo)) {
-      return fail(c, 404, 'Assigned user not found')
-    }
-    let insertedRow: Record<string, unknown> | undefined
+    if (!tenantId) return fail(c, 403, 'Tenant scope required')
+    const body = c.get('validatedBody') as CrmFields
+    const missingReference = await checkReferences(tenantId, body)
+    if (missingReference) return fail(c, 404, missingReference)
+    let insertedRow
     await insertWithGeneratedId(
-      async () =>
-        (await db
-          .select({ id: table.id })
-          .from(table)
-          .where(tenantId && 'tenantId' in table ? eq(table.tenantId, tenantId) : undefined)).map(
-          (item) => item.id,
-        ),
+      async () => (await db.select({ id: table.id }).from(table)
+        .where(eq(table.tenantId, tenantId))).map(item => item.id),
       (ids) => nextSequenceId(ids, idPrefix, tenantId),
-      async (nextId) => {
-        const values: Record<string, unknown> = {
-          ...(body as Record<string, unknown>),
-          id: nextId,
-          ...('tenantId' in table ? { tenantId } : {}),
-        }
-        if (values.value !== undefined) {
-          values.value = String(values.value)
-        }
-        if (base === '/tasks') {
-          values.done = (body as { done?: boolean }).done ?? false
-        }
-        const [row] = await db.insert(table).values(values).returning()
+      async (id) => {
+        const values = { ...rowValues({ ...defaults, ...body }), id, tenantId }
+        const [row] = await db.insert(table).values(values as CrmTable['$inferInsert']).returning()
         insertedRow = row
       },
     )
     return created(c, insertedRow)
   })
+
+  const patchSchema = schema.partial().refine(body =>
+    Object.keys(body).length > 0 && (table !== tasks || hasReferencePair(body)))
+  crmRoutes.put(`${base}/:id`, validate(patchSchema), async (c) => {
+    const tenantId = c.get('tenantId')
+    if (!tenantId) return fail(c, 403, 'Tenant scope required')
+    const id = c.req.param('id')
+    const body = c.get('validatedBody') as CrmFields
+    const missingReference = await checkReferences(tenantId, body)
+    if (missingReference) return fail(c, 404, missingReference)
+    const [updated] = await db.update(table)
+      .set({ ...rowValues(body), updatedAt: new Date() })
+      .where(and(eq(table.id, id), eq(table.tenantId, tenantId)))
+      .returning({ id: table.id })
+    if (!updated) return fail(c, 404, missing)
+    return ok(c, updated)
+  })
 }
 
-const leadSchema = z.object({
-  name: z.string(),
-  company: z.string().optional().nullable(),
-  source: z.string().optional().nullable(),
-  status: z.string().default('new'),
-  value: z.coerce.number().default(0),
-  owner: z.string().optional().nullable(),
-  phone: z.string().optional().nullable(),
-  email: z.string().optional().nullable(),
-  note: z.string().optional().nullable(),
-})
+crudRoutes('/leads', leads, leadSchema, 'LD', leads.name, 'Lead not found', { status: 'new', value: 0 })
+crudRoutes('/companies', companies, companySchema, 'CO', companies.name, 'Company not found')
+crudRoutes('/contacts', contacts, contactSchema, 'CN', contacts.name, 'Contact not found')
+crudRoutes('/deals', deals, dealSchema, 'DL', deals.title, 'Deal not found', { stage: 'lead', value: 0 })
+crudRoutes('/tasks', tasks, taskSchema, 'TK', tasks.title, 'Task not found', { priority: 'medium', done: false })
 
-const companySchema = z.object({
-  name: z.string(),
-  sector: z.string().optional().nullable(),
-  city: z.string().optional().nullable(),
-  phone: z.string().optional().nullable(),
-  email: z.string().optional().nullable(),
-  website: z.string().optional().nullable(),
-  currentAccountId: z.string().optional().nullable(),
-})
-
-const contactSchema = z.object({
-  name: z.string(),
-  title: z.string().optional().nullable(),
-  companyId: z.string().optional().nullable(),
-  email: z.string().optional().nullable(),
-  phone: z.string().optional().nullable(),
-  note: z.string().optional().nullable(),
-})
-
-const dealSchema = z.object({
-  title: z.string(),
-  currentAccountId: z.string().optional().nullable(),
-  stage: z.string().default('lead'),
-  value: z.coerce.number().default(0),
-  owner: z.string().optional().nullable(),
-  closeDate: z.string().optional().nullable(),
-  note: z.string().optional().nullable(),
-})
-
-const taskSchema = z.object({
-  title: z.string(),
-  related: z.string().optional().nullable(),
-  relatedType: z.string().optional().nullable(),
-  relatedId: z.string().optional().nullable(),
-  due: z.string().optional().nullable(),
-  priority: z.string().default('medium'),
-  owner: z.string().optional().nullable(),
-  assignedTo: z.string().optional().nullable(),
-  done: z.boolean().optional(),
-})
-
-export const crmRoutes = new Hono()
-
-crudRoutes(crmRoutes, '/leads', leads, leadSchema, 'LD', leads.name)
-crudRoutes(crmRoutes, '/companies', companies, companySchema, 'CO', companies.name)
-crudRoutes(crmRoutes, '/contacts', contacts, contactSchema, 'CN', contacts.name)
-crudRoutes(crmRoutes, '/deals', deals, dealSchema, 'DL', deals.title)
-crudRoutes(crmRoutes, '/tasks', tasks, taskSchema, 'TK', tasks.title)
-
-crmRoutes.put('/leads/:id', validate(leadSchema.partial()), async (c) => {
-  const id = c.req.param('id')
+crmRoutes.delete('/leads/:id', requireRole('admin', 'manager'), async (c) => {
   const tenantId = c.get('tenantId')
-  const body = c.get('validatedBody') as Partial<z.infer<typeof leadSchema>>
-  const [existingLead] = await db
-    .select({ id: leads.id })
-    .from(leads)
-    .where(and(eq(leads.id, id), ...(tenantId ? [eq(leads.tenantId, tenantId)] : [])))
-  if (!existingLead) {
-    return fail(c, 404, 'Lead not found')
-  }
-  await db
-    .update(leads)
-    .set({
-      ...body,
-      value: body.value != null ? String(body.value) : undefined,
-      updatedAt: new Date(),
-    })
-    .where(and(eq(leads.id, id), ...(tenantId ? [eq(leads.tenantId, tenantId)] : [])))
-  return ok(c, { id })
-})
-
-crmRoutes.delete('/leads/:id', async (c) => {
-  const id = c.req.param('id')
-  const tenantId = c.get('tenantId')
-  const [existingLead] = await db
-    .select({ id: leads.id })
-    .from(leads)
-    .where(and(eq(leads.id, id), ...(tenantId ? [eq(leads.tenantId, tenantId)] : [])))
-  if (!existingLead) {
-    return fail(c, 404, 'Lead not found')
-  }
-  await db
-    .delete(leads)
-    .where(and(eq(leads.id, id), ...(tenantId ? [eq(leads.tenantId, tenantId)] : [])))
-  return ok(c, { id })
-})
-
-crmRoutes.put('/companies/:id', validate(companySchema.partial()), async (c) => {
-  const id = c.req.param('id')
-  const tenantId = c.get('tenantId')
-  const body = c.get('validatedBody') as Partial<z.infer<typeof companySchema>>
-  if (!await ensureCurrentAccountBelongsToTenant(tenantId, body.currentAccountId)) {
-    return fail(c, 404, 'Current account not found')
-  }
-  const [existingCompany] = await db
-    .select({ id: companies.id })
-    .from(companies)
-    .where(and(eq(companies.id, id), ...(tenantId ? [eq(companies.tenantId, tenantId)] : [])))
-  if (!existingCompany) {
-    return fail(c, 404, 'Company not found')
-  }
-  await db
-    .update(companies)
-    .set(body)
-    .where(and(eq(companies.id, id), ...(tenantId ? [eq(companies.tenantId, tenantId)] : [])))
-  return ok(c, { id })
-})
-
-crmRoutes.put('/contacts/:id', validate(contactSchema.partial()), async (c) => {
-  const id = c.req.param('id')
-  const tenantId = c.get('tenantId')
-  const body = c.get('validatedBody') as Partial<z.infer<typeof contactSchema>>
-  if (!await ensureCompanyBelongsToTenant(tenantId, body.companyId)) {
-    return fail(c, 404, 'Company not found')
-  }
-  const [existingContact] = await db
-    .select({ id: contacts.id })
-    .from(contacts)
-    .where(and(eq(contacts.id, id), ...(tenantId ? [eq(contacts.tenantId, tenantId)] : [])))
-  if (!existingContact) {
-    return fail(c, 404, 'Contact not found')
-  }
-  await db
-    .update(contacts)
-    .set(body)
-    .where(and(eq(contacts.id, id), ...(tenantId ? [eq(contacts.tenantId, tenantId)] : [])))
-  return ok(c, { id })
-})
-
-crmRoutes.put('/deals/:id', validate(dealSchema.partial()), async (c) => {
-  const id = c.req.param('id')
-  const tenantId = c.get('tenantId')
-  const body = c.get('validatedBody') as Partial<z.infer<typeof dealSchema>>
-  if (!await ensureCurrentAccountBelongsToTenant(tenantId, body.currentAccountId)) {
-    return fail(c, 404, 'Current account not found')
-  }
-  const [existingDeal] = await db
-    .select({ id: deals.id })
-    .from(deals)
-    .where(and(eq(deals.id, id), ...(tenantId ? [eq(deals.tenantId, tenantId)] : [])))
-  if (!existingDeal) {
-    return fail(c, 404, 'Deal not found')
-  }
-  await db
-    .update(deals)
-    .set({
-      ...body,
-      value: body.value != null ? String(body.value) : undefined,
-      updatedAt: new Date(),
-    })
-    .where(and(eq(deals.id, id), ...(tenantId ? [eq(deals.tenantId, tenantId)] : [])))
-  return ok(c, { id })
-})
-
-crmRoutes.put('/tasks/:id', validate(taskSchema.partial()), async (c) => {
-  const id = c.req.param('id')
-  const tenantId = c.get('tenantId')
-  const body = c.get('validatedBody') as Partial<z.infer<typeof taskSchema>>
-  if (!await ensureAssignedUserBelongsToTenant(tenantId, body.assignedTo)) {
-    return fail(c, 404, 'Assigned user not found')
-  }
-  const [existingTask] = await db
-    .select({ id: tasks.id })
-    .from(tasks)
-    .where(and(eq(tasks.id, id), ...(tenantId ? [eq(tasks.tenantId, tenantId)] : [])))
-  if (!existingTask) {
-    return fail(c, 404, 'Task not found')
-  }
-  await db
-    .update(tasks)
-    .set(body)
-    .where(and(eq(tasks.id, id), ...(tenantId ? [eq(tasks.tenantId, tenantId)] : [])))
-  return ok(c, { id })
+  if (!tenantId) return fail(c, 403, 'Tenant scope required')
+  const [deleted] = await db.delete(leads)
+    .where(and(eq(leads.id, c.req.param('id')), eq(leads.tenantId, tenantId)))
+    .returning({ id: leads.id })
+  return deleted ? ok(c, deleted) : fail(c, 404, 'Lead not found')
 })
 
 crmRoutes.patch('/tasks/:id/toggle', async (c) => {
-  const id = c.req.param('id')
   const tenantId = c.get('tenantId')
-  const [task] = await db
-    .select()
-    .from(tasks)
-    .where(and(eq(tasks.id, id), ...(tenantId ? [eq(tasks.tenantId, tenantId)] : [])))
-  if (!task) {
-    return fail(c, 404, 'Task not found')
-  }
-  await db
-    .update(tasks)
-    .set({ done: !task.done, doneAt: !task.done ? new Date() : null, updatedAt: new Date() })
-    .where(and(eq(tasks.id, id), ...(tenantId ? [eq(tasks.tenantId, tenantId)] : [])))
-  return ok(c, { id, done: !task.done })
+  if (!tenantId) return fail(c, 403, 'Tenant scope required')
+  const [updated] = await db.update(tasks)
+    .set({
+      done: sql`not ${tasks.done}`,
+      doneAt: sql`case when ${tasks.done} then null else current_timestamp end`,
+      updatedAt: new Date(),
+    })
+    .where(and(eq(tasks.id, c.req.param('id')), eq(tasks.tenantId, tenantId)))
+    .returning({ id: tasks.id, done: tasks.done })
+  return updated ? ok(c, updated) : fail(c, 404, 'Task not found')
 })
 
 crmRoutes.delete('/tasks/:id', requireRole('admin', 'manager'), async (c) => {
-  const id = c.req.param('id')
   const tenantId = c.get('tenantId')
-  const [existingTask] = await db
-    .select({ id: tasks.id })
-    .from(tasks)
-    .where(and(eq(tasks.id, id), ...(tenantId ? [eq(tasks.tenantId, tenantId)] : [])))
-  if (!existingTask) {
-    return fail(c, 404, 'Task not found')
-  }
-  await db
-    .delete(tasks)
-    .where(and(eq(tasks.id, id), ...(tenantId ? [eq(tasks.tenantId, tenantId)] : [])))
-  return ok(c, { id })
+  if (!tenantId) return fail(c, 403, 'Tenant scope required')
+  const [deleted] = await db.delete(tasks)
+    .where(and(eq(tasks.id, c.req.param('id')), eq(tasks.tenantId, tenantId)))
+    .returning({ id: tasks.id })
+  return deleted ? ok(c, deleted) : fail(c, 404, 'Task not found')
 })
 
 crmRoutes.get('/pipeline', async (c) => {
   const tenantId = c.get('tenantId')
-  const items = await db
-    .select()
-    .from(deals)
-    .where(tenantId ? eq(deals.tenantId, tenantId) : undefined)
-  const grouped = items.reduce<Record<string, { count: number; totalValue: number }>>(
-    (acc, item) => {
-      const key = item.stage
-      acc[key] ??= { count: 0, totalValue: 0 }
-      acc[key].count += 1
-      acc[key].totalValue += Number(item.value ?? 0)
-      return acc
-    },
-    {},
-  )
+  if (!tenantId) return fail(c, 403, 'Tenant scope required')
+  const items = await db.select({ stage: deals.stage, value: deals.value }).from(deals)
+    .where(eq(deals.tenantId, tenantId))
+  const grouped: Record<string, { count: number; totalValue: number }> = Object.create(null)
+  for (const item of items) {
+    grouped[item.stage] ??= { count: 0, totalValue: 0 }
+    grouped[item.stage].count++
+    grouped[item.stage].totalValue += Number(item.value ?? 0)
+  }
   return ok(c, grouped)
 })

@@ -27,7 +27,7 @@ export function MetricGrid({
   className?: string
 }) {
   return (
-    <div className={cn('grid gap-4 sm:grid-cols-2 xl:grid-cols-4', className)}>
+    <div className={cn('grid gap-3 min-[360px]:grid-cols-2 sm:gap-4 xl:grid-cols-4', className)}>
       {items.map((item) => (
         <SummaryCard key={item.label} {...item} />
       ))}

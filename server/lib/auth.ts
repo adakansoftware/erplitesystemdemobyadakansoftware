@@ -1,4 +1,4 @@
-import { createHash, pbkdf2, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, hkdfSync, pbkdf2, randomBytes, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
 import { SignJWT, jwtVerify } from 'jose'
 import { getCookie } from 'hono/cookie'
@@ -39,6 +39,29 @@ export async function signAccessToken(payload: Record<string, unknown>) {
 export async function verifyToken(token: string) {
   const result = await jwtVerify(token, secret(), { algorithms: ['HS256'], requiredClaims: ['exp', 'iat'] })
   return result.payload
+}
+
+// A password check grants only the right to submit a second factor, never API access.
+function challengeKey() {
+  return new Uint8Array(hkdfSync('sha256', secret(), '', 'erp-login-challenge-v1', 32))
+}
+
+export function signLoginChallenge(user: { id: string; updatedAt: Date }, tenantId: string) {
+  return new SignJWT({ tenantId, version: user.updatedAt.toISOString() })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setSubject(user.id)
+    .setAudience('erp-login-challenge')
+    .setIssuedAt()
+    .setExpirationTime('3m')
+    .sign(challengeKey())
+}
+
+export async function verifyLoginChallenge(token: string) {
+  const result = await jwtVerify(token, challengeKey(), {
+    audience: 'erp-login-challenge', algorithms: ['HS256'], requiredClaims: ['sub', 'exp', 'iat'],
+  }).catch(() => null)
+  const parsed = z.object({ sub: z.uuid(), tenantId: z.uuid(), version: z.string() }).safeParse(result?.payload)
+  return parsed.success ? parsed.data : null
 }
 
 const claimsSchema = z.object({ id: z.uuid(), tenantId: z.uuid(), sid: z.uuid() })
