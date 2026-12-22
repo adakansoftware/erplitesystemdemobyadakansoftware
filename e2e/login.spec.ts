@@ -17,7 +17,8 @@ test.describe('Login flow', () => {
     await page.getByLabel('Şifre').fill('yanlis123')
     await page.getByRole('button', { name: 'Giriş yap' }).click()
 
-    await expect(page.getByText(/hatali|gecersiz|invalid/i)).toBeVisible()
+    await expect(page.locator('form').getByRole('alert')).toHaveText('E-posta veya şifre yanlış.')
+    await expect(page).toHaveURL(/\/login$/)
   })
 })
 

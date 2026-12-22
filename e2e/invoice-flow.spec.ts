@@ -1,14 +1,14 @@
 import { expect, test } from '@playwright/test'
 
-test('quotation to invoice flow renders core screens', async ({ page }) => {
+test('quotation and invoice lists open after login', async ({ page }) => {
   await page.goto('/login')
   await page.getByLabel(/e-posta/i).fill('admin@demo.com')
   await page.getByLabel('Şifre').fill('demo123')
   await page.getByRole('button', { name: 'Giriş yap' }).click()
 
-  await page.goto('/teklifler')
-  await expect(page.getByRole('heading', { name: /teklifler/i })).toBeVisible()
-
-  await page.goto('/faturalar')
-  await expect(page.getByRole('heading', { name: /faturalar/i })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Genel Bakış' })).toBeVisible()
+  for (const name of ['Teklifler', 'Faturalar']) {
+    await page.getByRole('link', { name, exact: true }).first().click()
+    await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
+  }
 })

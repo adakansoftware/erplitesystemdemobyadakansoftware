@@ -29,6 +29,12 @@ API için bir terminalde `npm run dev:api:watch`, web için ikinci terminalde `n
 
 `main` dalına gönderim GitHub Actions üzerinden testlerden sonra dağıtımı başlatır. Fly dağıtımı veritabanı geçişini otomatik çalıştırmaz. Hedef veritabanını dağıtımdan önce güncelleyin.
 
+### GitHub Actions ve Vercel
+
+GitHub Actions üzerinden dağıtım için depo ayarlarında `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` ve `FLY_API_TOKEN` gerekir. İş akışı eksik ayarların yalnızca adlarını gösterir. Vercel’in doğrudan Git bağlantısı varsa aynı commit için ayrı bir web dağıtımı görülebilir.
+
+Vercel projesinde `API_PROXY_TARGET` çalışan API’nin HTTPS adresiyle ve `/api` son ekiyle tanımlanır. Bu değer yoksa web sunucusu kendi 3001 portuna bağlanmaya çalışır. Web ve API için `APP_ORIGIN` değerini tarayıcıdaki web adresiyle eşleştirin. Dağıtımdan sonra çerezsiz `GET /api/auth/me` isteğinde beklenen yanıt HTTP 401’dir. HTTP 502 durumunda API adresini ve sunucunun çalıştığını kontrol edin.
+
 ### Docker Compose
 
 `DB_USER`, `DB_PASS`, `JWT_SECRET` ve `APP_ORIGIN` değerlerini tanımlayın. Compose bağlantı adresinde kullanıcı ve parola doğrudan kullanılır. Bağlantı adresinde özel anlamı olmayan karakterler seçin. Mevcut kurulumda PostgreSQL biriminin kullanıcı ve parolasını koruyun. Yedek aldıktan sonra aşağıdaki adımları sırayla uygulayın. Bir adım başarısız olursa sonraki adıma geçmeyin.
@@ -142,4 +148,4 @@ Hono API süreci çalışırken işler İstanbul saatine göre yürür. Kapalı 
 
 `npm run test:postgres` geçici bir PostgreSQL kümesi açar, migration ve örnek kayıtları uygular, API işlemlerini ve ayrı hedefe geri yüklemeyi kontrol eder. SMTP teslimatı test içinde taklit edilir. Windows x64 test bağımlılığı pakete dahildir. Diğer sistemlerde initdb ve pg_ctl komutlarını PATH üzerinde veya PG_BIN dizininde sağlayın.
 
-Tarayıcı kontrolü için Chromium ve üretim derlemesi gerekir. `npx playwright install chromium`, `npm run build` ve `npm run test:postgres:browser` sırasıyla çalıştırılır. Test kendi yerel API ve web sunucularını başlatır. Tanımlı canlı veritabanı bağlantısı kullanılmaz. Tekliften fatura oluşturma, tahsilat, depo oluşturma, sipariş iptali, kısmi teslimat, Excel çıktıları, CRM, firma ve kişi bağlantıları, oturum yenileme ve iki adımlı doğrulama akışlarını gerçek tarayıcıda sınar. İsteğe bağlı `ERP_TEST_SCREENSHOTS` dizinine masaüstü ve mobil örnek görüntüler kaydedilir. İki sekmeli işletme geçişini, satış rolü kısıtlarını, başarısız çıkıştan sonra tekrar denemeyi ve süresi bitmiş oturumun reddedilmesini de kontrol eder.
+Tarayıcı kontrolü için Chromium ve üretim derlemesi gerekir. `npx playwright install chromium`, `npm run build` ve `npm run test:postgres:browser` sırasıyla çalıştırılır. Test kendi yerel API ve web sunucularını başlatır. Önce `e2e/` altındaki Playwright testlerini, ardından iş akışlarını aynı geçici PostgreSQL kümesinde çalıştırır. Tanımlı canlı veritabanı bağlantısı kullanılmaz. Tekliften fatura oluşturma, tahsilat, depo oluşturma, sipariş iptali, kısmi teslimat, Excel çıktıları, CRM, firma ve kişi bağlantıları, oturum yenileme ve iki adımlı doğrulama akışlarını gerçek tarayıcıda sınar. İsteğe bağlı `ERP_TEST_SCREENSHOTS` dizinine masaüstü ve mobil örnek görüntüler kaydedilir. İki sekmeli işletme geçişini, satış rolü kısıtlarını, başarısız çıkıştan sonra tekrar denemeyi ve süresi bitmiş oturumun reddedilmesini de kontrol eder.

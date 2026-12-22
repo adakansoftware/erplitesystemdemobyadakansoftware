@@ -13,6 +13,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check Vercel deployment settings
+        env:
+          HAS_TOKEN: ${{ secrets.VERCEL_TOKEN != '' }}
+          HAS_ORG: ${{ secrets.VERCEL_ORG_ID != '' }}
+          HAS_PROJECT: ${{ secrets.VERCEL_PROJECT_ID != '' }}
+        run: |
+          missing=()
+          if [[ "$HAS_TOKEN" != true ]]; then missing+=(VERCEL_TOKEN); fi
+          if [[ "$HAS_ORG" != true ]]; then missing+=(VERCEL_ORG_ID); fi
+          if [[ "$HAS_PROJECT" != true ]]; then missing+=(VERCEL_PROJECT_ID); fi
+          if (( ${#missing[@]} )); then
+            echo "::error::Missing GitHub Actions secrets for Vercel: ${missing[*]}"
+            exit 1
+          fi
       - uses: amondnet/vercel-action@v25
         with:
           vercel-token: ${{ secrets.VERCEL_TOKEN }}
@@ -24,6 +38,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check Fly deployment settings
+        env:
+          HAS_TOKEN: ${{ secrets.FLY_API_TOKEN != '' }}
+        run: |
+          if [[ "$HAS_TOKEN" != true ]]; then
+            echo "::error::Missing GitHub Actions secret for Fly: FLY_API_TOKEN"
+            exit 1
+          fi
       - uses: superfly/flyctl-actions/setup-flyctl@master
       - run: flyctl deploy --remote-only
         env:

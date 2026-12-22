@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process'
+import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { serve } from '@hono/node-server'
@@ -25,8 +27,20 @@ async function main() {
   const bound = server.address()
   assert(bound && typeof bound !== 'string')
   process.env.APP_ORIGIN = 'http://127.0.0.1:' + bound.port
-  const browser = await chromium.launch()
+  const browser = process.argv[2] === 'playwright' ? null : await chromium.launch()
   try {
+    if (!browser) {
+      const runner = spawn(process.execPath, [
+        require.resolve('@playwright/test/cli'), 'test', '--workers=1',
+        '--output', join(process.env.ERP_TEST_RUN, 'playwright'),
+      ], {
+        stdio: 'inherit', windowsHide: true,
+        env: { ...process.env, PLAYWRIGHT_BASE_URL: process.env.APP_ORIGIN },
+      })
+      const [status] = await once(runner, 'exit')
+      assert.equal(status, 0, 'Playwright test suite failed')
+      return
+    }
     const context = await browser.newContext({ viewport:{width:1400,height:920} })
     const throttled: string[] = []
     context.on('response', response => {
@@ -176,7 +190,7 @@ async function main() {
     assert.deepEqual(throttled, [], 'Normal browser use should not exhaust any request limit')
     console.log('Browser + PostgreSQL: failed logout recovery and expired session OK')
   } finally {
-    await browser.close()
+    await browser?.close()
     server.close()
     api.close()
     await web.close()
