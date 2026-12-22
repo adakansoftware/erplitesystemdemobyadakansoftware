@@ -7,7 +7,7 @@ import { productCategories, products, stockMovements, users, warehouses } from '
 import { cached, invalidate, tenantCacheKey, tenantCachePattern } from '../lib/cache'
 import { movementQuantity, notifyLowStock, price, stockBalance, stockCount } from '../lib/inventory'
 import { insertWithGeneratedId, nextSequenceId } from '../lib/ids'
-import { getProductStock, resolveDefaultWarehouseId } from '../lib/rules'
+import { attachProductStocks, getProductStock, resolveDefaultWarehouseId } from '../lib/rules'
 import { created, fail, ok } from '../lib/http'
 import { requireRole } from '../middleware/auth'
 import { validate } from '../middleware/validate'
@@ -70,6 +70,7 @@ stockRoutes.get('/movements', async (c) => {
         qty: Number(movement.qty),
         product: product?.name ?? movement.productId,
         sku: product?.sku ?? '',
+        unit: product?.unit ?? '',
         warehouse: movement.warehouseId ? warehouseMap.get(movement.warehouseId) ?? movement.warehouseId : 'Merkez Depo',
         relatedDoc: movement.relatedDocId,
         user: movement.createdBy ? userMap.get(movement.createdBy) ?? 'ERP Lite' : 'ERP Lite',
@@ -160,15 +161,13 @@ stockRoutes.get('/summary', async (c) => {
     ])
     const categoryMap = new Map(categories.map((category) => [category.id, category.name]))
 
-    return Promise.all(
-      items.map(async (item) => ({
-        ...item,
-        category: item.categoryId ? categoryMap.get(item.categoryId) ?? '' : '',
-        supplierPrice: Number(item.costPrice ?? 0),
-        stock: await getProductStock(item.id, tenantId),
-        totalStock: await getProductStock(item.id, tenantId),
-      })),
-    )
+    const withStocks = await attachProductStocks(items)
+    return withStocks.map(item => ({
+      ...item,
+      category: item.categoryId ? categoryMap.get(item.categoryId) ?? '' : '',
+      supplierPrice: Number(item.costPrice ?? 0),
+      stock: item.totalStock,
+    }))
   })
   return ok(c, summary)
 })

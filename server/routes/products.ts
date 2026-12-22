@@ -11,7 +11,7 @@ import { cached, invalidate, tenantCacheKey, tenantCachePattern } from '../lib/c
 import { insertWithGeneratedId, isUniqueViolation, nextSequenceId } from '../lib/ids'
 import { attachProductStocks, getProductStock, resolveDefaultWarehouseId } from '../lib/rules'
 import { notifyLowStock, price, stockBalance, stockCount, stockQuantity, taxRate } from '../lib/inventory'
-import { created, fail, ok } from '../lib/http'
+import { created, fail, ok, pagination } from '../lib/http'
 import { requireRole } from '../middleware/auth'
 import { validate } from '../middleware/validate'
 
@@ -98,9 +98,7 @@ productsRoutes.get('/', async (c) => {
   const search = c.req.query('search')
   const category = c.req.query('category')
   const status = c.req.query('status')
-  const page = Math.max(1, Number(c.req.query('page') ?? 1))
-  const limit = Math.min(100, Number(c.req.query('limit') ?? 50))
-  const offset = (page - 1) * limit
+  const { page, limit, offset } = pagination(c)
 
   const filters: SQL[] = [
     tenantId ? eq(products.tenantId, tenantId) : undefined,

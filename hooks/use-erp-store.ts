@@ -22,6 +22,7 @@ import {
   type Transaction,
 } from '@/lib/data/finance'
 import {
+  warehouseUsage,
   type MovementType,
   type StockMovement,
   type Warehouse,
@@ -61,6 +62,7 @@ type FinanceTransaction = Transaction & {
 type StoreState = {
   hydrated: boolean
   error: string | null
+  collectionErrors: Partial<Record<CollectionName, string>>
   products: Product[]
   productCategories: string[]
   invoices: Invoice[]
@@ -115,6 +117,7 @@ const initialCurrentAccounts: CurrentAccount[] = []
 const initialState: StoreState = {
   hydrated: false,
   error: null,
+  collectionErrors: {},
   products: initialProducts,
   productCategories: [],
   invoices: initialInvoices,
@@ -185,10 +188,6 @@ function scoreMatch(query: string, searchableText: string) {
   return score
 }
 
-function productIdByName(products: Product[], productName: string) {
-  return products.find((product) => product.name === productName)?.id ?? ''
-}
-
 function asRecord(value: unknown) {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
 }
@@ -218,6 +217,7 @@ function mapProduct(item: unknown): Product {
 function mapQuotationLine(line: unknown): QuotationLine {
   const raw = asRecord(line)
   return {
+    productId: raw.productId ? String(raw.productId) : undefined,
     product: String(raw.product ?? ''),
     quantity: Number(raw.quantity ?? 0),
     unitPrice: Number(raw.unitPrice ?? 0),
@@ -228,6 +228,7 @@ function mapQuotationLine(line: unknown): QuotationLine {
 function mapQuotation(item: unknown): Quotation {
   const raw = asRecord(item)
   return {
+    currentAccountId: raw.currentAccountId ? String(raw.currentAccountId) : undefined,
     id: String(raw.id ?? ''),
     customer: String(raw.customer ?? ''),
     date: String(raw.date ?? ''),
@@ -242,6 +243,7 @@ function mapQuotation(item: unknown): Quotation {
 function mapPurchaseLine(line: unknown): PurchaseOrderLine {
   const raw = asRecord(line)
   return {
+    productId: raw.productId ? String(raw.productId) : undefined,
     id: raw.id ? String(raw.id) : undefined,
     product: String(raw.product ?? ''),
     qty: Number(raw.qty ?? raw.quantity ?? 0),
@@ -254,6 +256,8 @@ function mapPurchaseLine(line: unknown): PurchaseOrderLine {
 function mapPurchase(item: unknown): PurchaseOrder {
   const raw = asRecord(item)
   return {
+    currentAccountId: raw.currentAccountId ? String(raw.currentAccountId) : undefined,
+    warehouseId: raw.warehouseId ? String(raw.warehouseId) : undefined,
     id: String(raw.id ?? ''),
     supplier: String(raw.supplier ?? ''),
     orderDate: String(raw.orderDate ?? ''),
@@ -299,12 +303,13 @@ function mapMovement(item: unknown): StockMovement {
   return {
     id: String(raw.id ?? ''),
     productId: String(raw.productId ?? ''),
-    warehouseId: String(raw.warehouseId ?? 'WH-01'),
+    warehouseId: String(raw.warehouseId ?? ''),
     date:
       typeof raw.date === 'string'
         ? raw.date.slice(0, 10)
         : String(raw.createdAt ?? '').slice(0, 10),
     qty: Number(raw.qty ?? 0),
+    unit: String(raw.unit ?? ''),
     note: String(raw.note ?? ''),
     relatedDoc: raw.relatedDoc ?? raw.relatedDocId ? String(raw.relatedDoc ?? raw.relatedDocId) : undefined,
     product: String(raw.product ?? ''),
@@ -369,8 +374,8 @@ function mapWarehouse(item: unknown): Warehouse {
     location: String(raw.location ?? ''),
     manager: String(raw.manager ?? ''),
     capacity: Number(raw.capacity ?? 0),
-    used: Number(raw.used ?? 0),
-    itemCount: Number(raw.itemCount ?? 0),
+    quantities: [],
+    itemCount: 0,
     status: raw.active === false ? 'passive' : 'active',
   }
 }
@@ -402,7 +407,7 @@ async function requestCollection<T>(
   }
 }
 
-type CollectionName = Exclude<keyof StoreState, 'hydrated' | 'error'>
+type CollectionName = Exclude<keyof StoreState, 'hydrated' | 'error' | 'collectionErrors'>
 
 async function refreshStore(only?: readonly CollectionName[] | 'initial') {
   const session = getSessionSignal()
@@ -411,12 +416,17 @@ async function refreshStore(only?: readonly CollectionName[] | 'initial') {
     await pendingRefresh
     session.throwIfAborted()
   }
-  function load(key: CollectionName, label: string, path: string, paged = false) {
+  // A partial refresh can only clear errors for the collections it fetched.
+  const collectionErrors = { ...storeState.collectionErrors }
+  async function load(key: CollectionName, label: string, path: string, paged = false) {
     // These three collections already load through React Query on mount.
     const skip = only === 'initial' ? ['products', 'invoices', 'currentAccounts'].includes(key)
       : only && !only.includes(key)
     if (skip) return { ok: false as const, message: undefined }
-    return requestCollection(label, paged ? api.getAll<unknown>(path) : api.get<unknown[]>(path))
+    const result = await requestCollection(label, paged ? api.getAll<unknown>(path) : api.get<unknown[]>(path))
+    if (result.ok) delete collectionErrors[key]
+    else collectionErrors[key] = result.message
+    return result
   }
 
   session.addEventListener('abort', resetStore, { once: true })
@@ -457,26 +467,7 @@ async function refreshStore(only?: readonly CollectionName[] | 'initial') {
 
     if (session.aborted) return
 
-    const collectionErrors = [
-      rawProducts,
-      rawProductCategories,
-      rawInvoices,
-      rawQuotations,
-      rawPurchases,
-      rawCurrentAccounts,
-      rawTasks,
-      rawMovements,
-      rawLeads,
-      rawDeals,
-      rawCompanies,
-      rawContacts,
-      rawFinanceAccounts,
-      rawTransactions,
-      rawWarehouses,
-    ]
-      .filter((result) => !result.ok)
-      .map((result) => result.message)
-      .filter(Boolean)
+    const errors = Object.values(collectionErrors)
 
     const currentAccounts = rawCurrentAccounts.ok
       ? rawCurrentAccounts.data.map(mapCurrentAccount)
@@ -596,9 +587,22 @@ async function refreshStore(only?: readonly CollectionName[] | 'initial') {
         })
       : storeState.companies
 
+    const stockMovements = rawMovements.ok
+      ? movementRows.map(item => {
+          const raw = asRecord(item)
+          const movement = mapMovement(raw)
+          return {
+            ...movement,
+            warehouse: String(raw.warehouse ?? '') || warehouseMap.get(movement.warehouseId)?.name || 'Depo belirtilmedi',
+          }
+        })
+      : storeState.stockMovements
+    const usage = rawMovements.ok || rawWarehouses.ok ? warehouseUsage(stockMovements) : null
+
     setStoreState({
       hydrated: true,
-      error: collectionErrors.length ? collectionErrors.join(' | ') : null,
+      collectionErrors,
+      error: errors.length ? errors.join(' | ') : null,
       products,
       productCategories,
       invoices: rawInvoices.ok ? invoiceRows.map(mapInvoice) : storeState.invoices,
@@ -608,25 +612,16 @@ async function refreshStore(only?: readonly CollectionName[] | 'initial') {
       purchases: rawPurchases.ok ? purchaseRows.map(mapPurchase) : storeState.purchases,
       currentAccounts,
       tasks: rawTasks.ok ? taskRows.map(mapTask) : storeState.tasks,
-      stockMovements: rawMovements.ok
-        ? movementRows.map((item) => {
-            const raw = asRecord(item)
-            return {
-              ...mapMovement(raw),
-              warehouse:
-                String(raw.warehouse ?? '') ||
-                (warehouseMap.get(String(raw.warehouseId ?? ''))?.name ??
-                  'Merkez Depo'),
-            }
-          })
-        : storeState.stockMovements,
+      stockMovements,
       leads: rawLeads.ok ? leadRows.map(mapLead) : storeState.leads,
       deals,
       companies,
       contacts,
       financeAccounts,
       transactions,
-      warehouses,
+      warehouses: usage ? warehouses.map(row => ({
+        ...row, ...(usage.get(row.id) ?? { quantities: [], itemCount: 0 }),
+      })) : warehouses,
     })
   })()
     .catch((error) => {
@@ -733,6 +728,12 @@ async function createProductCategoryAction(name: string) {
   )
 }
 
+async function createWarehouseAction(name: string) {
+  const created = await api.post<{ id: string }>('/stock/warehouses', { name: name.trim() })
+  await refreshStore(['warehouses'])
+  return created
+}
+
 async function addStockMovementAction(payload: {
   barcode?: string
   productId?: string
@@ -778,71 +779,21 @@ async function addStockMovementAction(payload: {
   })
 }
 
-async function createQuotationAction(payload: {
-  customer: string
-  date: string
-  validUntil: string
-  note: string
-  status?: QuotationStatus
-  lines: QuotationLine[]
-}) {
-  const account = storeState.currentAccounts.find((item) => item.name === payload.customer)
-  const created = await api.post<{ id: string }>('/quotations', {
-    currentAccountId: account?.id,
-    customer: payload.customer,
-    date: payload.date,
-    validUntil: payload.validUntil,
-    note: payload.note,
-    status: payload.status ?? 'draft',
-    lines: payload.lines.map((line) => ({
-      productId: productIdByName(storeState.products, line.product) || undefined,
-      product: line.product,
-      quantity: line.quantity,
-      unitPrice: line.unitPrice,
-      taxRate: line.taxRate,
-    })),
-  })
+type QuotationDraft = Omit<Quotation, 'id' | 'status' | 'relatedInvoice'>
 
+async function createQuotationAction(payload: QuotationDraft) {
+  const created = await api.post<{ id: string }>('/quotations', { ...payload, status: 'draft' })
   await refreshStore(['quotations'])
-  return storeState.quotations.find((quotation) => quotation.id === created.id)
+  return created
 }
 
-async function updateQuotationAction(
-  id: string,
-  payload: Partial<{
-    customer: string
-    date: string
-    validUntil: string
-    note: string
-    status: QuotationStatus
-    lines: QuotationLine[]
-  }>,
-) {
-  const requestBody: Record<string, unknown> = {}
-
-  if (payload.customer != null) {
-    const account = storeState.currentAccounts.find((item) => item.name === payload.customer)
-    requestBody.currentAccountId = account?.id
-    requestBody.customer = payload.customer
+async function updateQuotationAction(id: string, payload: QuotationDraft | { status: QuotationStatus }) {
+  const body = 'status' in payload ? payload : {
+    ...payload, currentAccountId: payload.currentAccountId ?? null,
   }
-
-  if (payload.date != null) requestBody.date = payload.date
-  if (payload.validUntil != null) requestBody.validUntil = payload.validUntil
-  if (payload.note != null) requestBody.note = payload.note
-  if (payload.status != null) requestBody.status = payload.status
-  if (payload.lines != null) {
-    requestBody.lines = payload.lines.map((line) => ({
-      productId: productIdByName(storeState.products, line.product) || undefined,
-      product: line.product,
-      quantity: line.quantity,
-      unitPrice: line.unitPrice,
-      taxRate: line.taxRate,
-    }))
-  }
-
-  await api.put(`/quotations/${id}`, requestBody)
+  const saved = await api.put<{ id: string }>(`/quotations/${id}`, body)
   await refreshStore(['quotations'])
-  return storeState.quotations.find((quotation) => quotation.id === id) ?? null
+  return saved
 }
 
 async function updateQuotationStatusAction(id: string, status: QuotationStatus) {
@@ -851,8 +802,8 @@ async function updateQuotationStatusAction(id: string, status: QuotationStatus) 
 
 async function convertQuotationToInvoiceAction(quotationId: string) {
   const result = await api.post<{ invoiceId: string }>(`/quotations/${quotationId}/convert-to-invoice`, {})
-  await refreshStore(['quotations', 'invoices', 'stockMovements'])
-  return storeState.invoices.find((invoice) => invoice.id === result.invoiceId) ?? null
+  await refreshStore(['quotations', 'stockMovements'])
+  return { id: result.invoiceId }
 }
 
 type InvoiceDraft = Omit<Invoice, 'id' | 'status'> & { status?: 'draft' }
@@ -890,46 +841,27 @@ async function updateInvoiceStatusAction(id: string, status: Invoice['status'], 
   return updated
 }
 
-async function createPurchaseOrderAction(payload: {
-  supplier: string
-  orderDate: string
-  expectedDate: string
-  note: string
-  status?: PurchaseOrderStatus
-  lines: PurchaseOrderLine[]
-}) {
-  const account = storeState.currentAccounts.find((item) => item.name === payload.supplier)
+async function createPurchaseOrderAction(payload: Omit<PurchaseOrder, 'id' | 'status'>) {
+  const { lines, ...header } = payload
   const created = await api.post<{ id: string }>('/purchase-orders', {
-    currentAccountId: account?.id,
-    supplier: payload.supplier,
-    orderDate: payload.orderDate,
-    expectedDate: payload.expectedDate,
-    note: payload.note,
-    status: payload.status ?? 'draft',
-    lines: payload.lines.map((line) => ({
-      productId: productIdByName(storeState.products, line.product) || undefined,
-      product: line.product,
-      quantity: line.qty,
-      unitPrice: line.unitPrice,
-      taxRate: line.taxRate,
-      receivedQty: payload.status === 'received' ? line.qty : 0,
-    })),
+    ...header,
+    status: 'ordered',
+    lines: lines.map(({ productId, product, qty, unitPrice, taxRate }) =>
+      ({ productId, product, quantity: qty, unitPrice, taxRate })),
   })
-
-  await refreshStore(['purchases', 'stockMovements'])
-  return storeState.purchases.find((purchase) => purchase.id === created.id)
+  await refreshStore(['purchases'])
+  return created
 }
 
-async function updatePurchaseOrderAction(
-  id: string,
-  payload: Partial<Omit<PurchaseOrder, 'id'> & { status: PurchaseOrderStatus }>,
-) {
-  if (payload.status) {
-    await api.put(`/purchase-orders/${id}/status`, { status: payload.status })
+async function cancelPurchaseOrderAction(id: string) {
+  try {
+    const saved = await api.put<{ id: string; status: PurchaseOrderStatus }>(`/purchase-orders/${id}/status`, { status: 'cancelled' })
+    await refreshStore(['purchases'])
+    return saved
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) await refreshStore(['purchases', 'stockMovements'])
+    throw error
   }
-
-  await refreshStore(['purchases'])
-  return storeState.purchases.find((purchase) => purchase.id === id)
 }
 
 async function receivePurchaseOrderAction(
@@ -1086,18 +1018,12 @@ export function useErpCollections() {
       products: queryProducts,
       invoices: queryInvoices,
       currentAccounts: queryCurrentAccounts,
-      hydrated:
-        current.hydrated ||
-        (!productsLoading && !invoicesLoading && !currentAccountsLoading),
     }))
   }, [
     session,
     queryCurrentAccounts,
     queryInvoices,
     queryProducts,
-    currentAccountsLoading,
-    invoicesLoading,
-    productsLoading,
   ])
 
   const linkedDeals = useMemo(() => {
@@ -1114,9 +1040,7 @@ export function useErpCollections() {
       products: queryProducts,
       invoices: queryInvoices,
       currentAccounts: queryCurrentAccounts,
-      hydrated:
-        state.hydrated ||
-        (!productsLoading && !invoicesLoading && !currentAccountsLoading),
+      hydrated: state.hydrated && !productsLoading && !invoicesLoading && !currentAccountsLoading,
     }),
     [
       state,
@@ -1155,6 +1079,9 @@ export function useErpCollections() {
       refreshCrm: (kind?: 'leads' | 'tasks' | 'deals' | 'companies' | 'contacts') =>
         refreshStore(!kind ? ['tasks', 'leads', 'deals', 'companies', 'contacts']
           : kind === 'leads' || kind === 'tasks' ? [kind] : ['deals', 'companies', 'contacts']),
+      refreshQuotations: () => refreshStore(['quotations']),
+      refreshInventory: () => refreshStore(['stockMovements', 'warehouses']),
+      refreshPurchases: () => refreshStore(['purchases', 'warehouses']),
       refreshFinance: () => refreshStore(['financeAccounts', 'transactions']),
       getProductById: (id: string) =>
         mergedState.products.find((product) => product.id === id),
@@ -1171,6 +1098,7 @@ export function useErpCollections() {
       createProduct: (...args: Parameters<typeof createProductAction>) =>
         withStockRefresh(() => createProductAction(...args)),
       createProductCategory: createProductCategoryAction,
+      createWarehouse: createWarehouseAction,
       updateProduct: (...args: Parameters<typeof updateProductAction>) =>
         withStockRefresh(() => updateProductAction(...args)),
       addStockMovement: (...args: Parameters<typeof addStockMovementAction>) =>
@@ -1216,10 +1144,8 @@ export function useErpCollections() {
         ])
         return result
       },
-      createPurchaseOrder: (...args: Parameters<typeof createPurchaseOrderAction>) =>
-        withStockRefresh(() => createPurchaseOrderAction(...args)),
-      updatePurchaseOrder: (...args: Parameters<typeof updatePurchaseOrderAction>) =>
-        withStockRefresh(() => updatePurchaseOrderAction(...args)),
+      createPurchaseOrder: createPurchaseOrderAction,
+      cancelPurchaseOrder: cancelPurchaseOrderAction,
       receivePurchaseOrder: (...args: Parameters<typeof receivePurchaseOrderAction>) =>
         withStockRefresh(() => receivePurchaseOrderAction(...args)),
       createCurrentAccount: async (...args: Parameters<typeof createCurrentAccountAction>) => {

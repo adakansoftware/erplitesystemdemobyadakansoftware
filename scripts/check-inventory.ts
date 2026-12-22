@@ -55,6 +55,7 @@ async function main() {
   assert.deepEqual(await balance(), { [warehouseId]: 4.25, [target.id]: 6.25 })
   const legs = await call(movements + '?productId=' + product.id + '&type=transfer')
   assert.equal(legs.length, 2)
+  assert(legs.every((leg: {unit: string}) => leg.unit === 'kg'))
   assert(legs[0].relatedDocId)
   assert.equal(legs[0].relatedDocId, legs[1].relatedDocId)
   await call(movements, { type: 'adjustment', productId: product.id, warehouseId, qty: -4.251 }, 422)
@@ -73,9 +74,17 @@ async function main() {
   await call(path + '/status', { status: 'received' }, 409, 'PUT')
   const receive = (lineId: string, receivedQty: number, status = 200) =>
     call(path + '/receive', { lines: [{ lineId, receivedQty }] }, status)
+  await receive(lines[0].id, 0.1)
+  const receiptHistory = () => sql`select id, qty, created_by, created_at from stock_movements
+    where related_doc_type='purchase_order' and related_doc_id=${purchase.id} order by created_at,id`
+  const [original] = await receiptHistory()
+  assert.equal(Number(original.qty), 0.1)
   const receipts = await Promise.all([receive(lines[0].id, 2), receive(lines[1].id, 1.25)])
   assert.deepEqual(receipts.map(receipt => receipt.status).sort(), ['partial', 'received'])
   await receive(lines[0].id, 2)
+  const history = await receiptHistory()
+  assert.deepEqual(history.find(item => item.id === original.id), original, 'Partial receipt must preserve the original movement')
+  assert.deepEqual(history.map(item => Number(item.qty)).sort((a,b) => a-b), [0.1, 1.25, 1.9])
   await receive(lines[0].id, 1, 409)
   await receive(lines[1].id, 1.251, 422)
   assert.equal((await call(path)).status, 'received')
@@ -84,6 +93,14 @@ async function main() {
     ...order, status: 'received', lines: [{ ...line, quantity: 0.5 }],
   }, 201)
   assert.equal(await stock(), 14.25)
+  await call('/purchase-orders', { ...order, expectedDate:'2026-12-12' }, 422)
+  const frozen = await call('/purchase-orders', { ...order, warehouseId:target.id }, 201)
+  const [pending] = (await call('/purchase-orders/' + frozen.id)).lines
+  await sql`update warehouses set active=false where id=${target.id}`
+  await call('/purchase-orders', { ...order, warehouseId:target.id }, 404)
+  await call('/purchase-orders/' + frozen.id + '/receive', { lines:[{lineId:pending.id,receivedQty:1}] },409)
+  assert.equal(Number((await call('/purchase-orders/' + frozen.id)).lines[0].receivedQty),0)
+  await sql`update warehouses set active=true where id=${target.id}`
   console.log('Stock adjustments, concurrent transfers and purchase receipts OK')
 
   const admin = token
@@ -97,8 +114,6 @@ async function main() {
   token = (await login()).token
   assert.equal((await call('/auth/me')).role, 'manager')
   await call('/users', undefined, 403)
-  token = admin
-  await call('/users/' + user.id, undefined, 200, 'DELETE')
   console.log('Role change revocation and manager permissions OK')
 
   const customer = await call('/current-accounts', {name:'Kapatma denemesi', type:'customer',creditLimit:150}, 201)
@@ -125,8 +140,15 @@ async function main() {
   await call(transactions, {...entry, financeAccountId:foreign.id, currentAccountId:null}, 201)
   assert.deepEqual(await call('/finance/summary'),before)
   console.log('Foreign currency excluded from TRY accounts and summary OK')
+  const listBalance = async () => (await call('/current-accounts?search=' + encodeURIComponent(editedCustomer.name)))
+    .find((row: { id: string }) => row.id === customer.id).balance
+  assert.equal(await listBalance(), 0)
   const payment = await call(transactions,entry,201)
+  assert.equal(await listBalance(), 10.25)
   await call(accountPath,undefined,409,'DELETE')
+  await call(transactions+'/'+payment.id,undefined,403,'DELETE')
+  token = admin
+  await call('/users/' + user.id, undefined, 200, 'DELETE')
   await call(transactions+'/'+payment.id,undefined,200,'DELETE')
   await call(accountPath,undefined,200,'DELETE')
   await call(accountPath+'/statement',undefined,404)

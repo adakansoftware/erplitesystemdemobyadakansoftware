@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { and, eq, ilike, inArray, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, ilike, inArray, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../db/client'
 import { requireActiveAccount } from '../lib/account'
@@ -9,7 +9,7 @@ import { eventBus } from '../lib/event-bus'
 import { insertWithGeneratedId, nextDocumentId } from '../lib/ids'
 import { positiveQuantity, price, stockQuantity, taxRate } from '../lib/inventory'
 import { createStockInForPurchaseOrder } from '../lib/rules'
-import { created, fail, ok } from '../lib/http'
+import { created, fail, ok, pagination } from '../lib/http'
 import { requireRole } from '../middleware/auth'
 import { validate } from '../middleware/validate'
 
@@ -52,9 +52,7 @@ purchaseOrdersRoutes.get('/', async (c) => {
   const tenantId = c.get('tenantId')
   const status = c.req.query('status')
   const search = c.req.query('search')
-  const page = Math.max(1, Number(c.req.query('page') ?? 1))
-  const limit = Math.min(100, Number(c.req.query('limit') ?? 50))
-  const offset = (page - 1) * limit
+  const { page, limit, offset } = pagination(c)
   const filters: SQL[] = [
     tenantId ? eq(purchaseOrders.tenantId, tenantId) : undefined,
     status ? eq(purchaseOrders.status, status) : undefined,
@@ -65,6 +63,7 @@ purchaseOrdersRoutes.get('/', async (c) => {
       .select()
       .from(purchaseOrders)
       .where(filters.length ? and(...filters) : undefined)
+      .orderBy(desc(purchaseOrders.orderDate), desc(purchaseOrders.id))
       .limit(limit)
       .offset(offset),
     db
@@ -135,6 +134,9 @@ purchaseOrdersRoutes.post('/', requireRole('admin', 'manager'), validate(purchas
   const tenantId = c.get('tenantId')
   if (!tenantId) return fail(c, 403, 'İşletme gerekli.')
   const userId = c.get('user')?.id
+  if (body.expectedDate && body.expectedDate < body.orderDate) {
+    return fail(c, 422, 'Beklenen teslim tarihi sipariş tarihinden önce olamaz.')
+  }
   const lines = body.lines.map(line => ({
     ...line,
     receivedQty: line.receivedQty ?? (body.status === 'received' ? line.quantity : 0),
@@ -151,7 +153,7 @@ purchaseOrdersRoutes.post('/', requireRole('admin', 'manager'), validate(purchas
     const [warehouse] = await db
       .select({ id: warehouses.id })
       .from(warehouses)
-      .where(and(eq(warehouses.id, body.warehouseId), eq(warehouses.tenantId, tenantId)))
+      .where(and(eq(warehouses.id, body.warehouseId), eq(warehouses.tenantId, tenantId), eq(warehouses.active, true)))
     if (!warehouse) {
       return fail(c, 404, 'Warehouse not found')
     }
@@ -199,7 +201,7 @@ purchaseOrdersRoutes.post('/', requireRole('admin', 'manager'), validate(purchas
           lineOrder: index,
         })),
       )
-      if (hasReceipt) await createStockInForPurchaseOrder(nextId, userId, tx)
+      if (hasReceipt) await createStockInForPurchaseOrder({id:nextId, tenantId, warehouseId:body.warehouseId}, lines, userId, tx)
     }),
   )
   if (hasReceipt) await notifyReceipt(id, tenantId, userId)
@@ -216,6 +218,7 @@ purchaseOrdersRoutes.put('/:id/status', requireRole('admin', 'manager'), validat
     const [order] = await tx.select().from(purchaseOrders).where(where).for('update')
     if (!order) return fail(c, 404, 'Purchase order not found')
     if (order.status === status) return ok(c, { id, status })
+    if (order.status === 'cancelled') return fail(c, 409, 'İptal edilen sipariş değiştirilemez.')
     const receiptStates = ['partial', 'received']
     if (receiptStates.includes(status) || receiptStates.includes(order.status)) {
       return fail(c, 409, 'Teslim durumu yalnızca mal kabul işlemiyle değişebilir.')
@@ -247,6 +250,7 @@ purchaseOrdersRoutes.post('/:id/receive', requireRole('admin', 'manager'), valid
       .where(eq(purchaseOrderLines.purchaseOrderId, id))
     const byId = new Map(existing.map(line => [line.id, line]))
     const changes = []
+    const received = []
     for (const line of lines) {
       const previous = byId.get(line.lineId)
       if (!previous) return { error: 'Purchase order line not found', code: 404 as const }
@@ -257,7 +261,14 @@ purchaseOrdersRoutes.post('/:id/receive', requireRole('admin', 'manager'), valid
       if (line.receivedQty < current) {
         return { error: 'Teslim miktarı azaltılamaz. Siparişi yenileyin.', code: 409 as const }
       }
-      if (line.receivedQty > current) changes.push(line)
+      if (line.receivedQty > current) {
+        changes.push(line)
+        received.push({
+          productId: previous.productId,
+          unitPrice: previous.unitPrice,
+          receivedQty: (Math.round(line.receivedQty * 1000) - Math.round(current * 1000)) / 1000,
+        })
+      }
     }
     if (!changes.length) {
       if (order.status === 'partial' || order.status === 'received') {
@@ -275,7 +286,7 @@ purchaseOrdersRoutes.post('/:id/receive', requireRole('admin', 'manager'), valid
         .where(and(eq(purchaseOrderLines.purchaseOrderId, id), eq(purchaseOrderLines.id, line.lineId)))
     }
     await tx.update(purchaseOrders).set({ status, updatedAt: new Date() }).where(where)
-    await createStockInForPurchaseOrder(id, userId, tx)
+    await createStockInForPurchaseOrder({id, tenantId, warehouseId:order.warehouseId}, received, userId, tx)
     return { status, changed: true }
   })
   if (result.code) return fail(c, result.code, result.error)

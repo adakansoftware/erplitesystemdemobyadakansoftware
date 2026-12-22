@@ -19,6 +19,25 @@ export async function checkWorkflows(page: Page, scenario: string) {
       })
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
       assert(overflow <= 1, name + ' overflows at ' + width + 'px by ' + overflow + 'px')
+      if (name === 'stok') {
+        const links = page.locator('[data-slot="card"] a[href^="/urunler/"]')
+        assert(await links.count(), 'Stock cards should be available')
+        const clipped = await links.evaluateAll(rows => rows.some(row => {
+          const card = row.closest('[data-slot="card"]')!.getBoundingClientRect()
+          const bounds = row.getBoundingClientRect()
+          return bounds.left < card.left || bounds.right > card.right || row.scrollWidth > row.clientWidth + 1
+        }))
+        assert(!clipped, 'Stock cards are clipped at ' + width + 'px')
+        if (width === 390) {
+          const select = page.getByLabel('Stok durumu', {exact:true})
+          const visible = await links.count()
+          await select.selectOption('critical')
+          await links.nth(visible - 1).waitFor({state:'hidden'})
+          assert(await links.count() > 0 && await links.count() < visible)
+          await select.selectOption('all')
+          await links.nth(visible - 1).waitFor()
+        }
+      }
       if (preview) await page.screenshot({ path:join(preview, name + '-' + width + '.png'), animations:'disabled' })
     }
   }
@@ -27,6 +46,102 @@ export async function checkWorkflows(page: Page, scenario: string) {
     await dialog.waitFor({state:'hidden'})
   }
 
+  if (scenario === 'documents') {
+    const [product] = await sql`select id from products where sku='INV-001'`
+    await nav('Teklifler')
+    await page.locator('a[href="/teklifler/yeni"]').first().click()
+    assert.equal(await page.locator('#quotation-customer').inputValue(), '')
+    await page.getByLabel('Müşteri',{exact:true}).fill('cari-001')
+    const line = page.getByLabel('Ürün / Hizmet').first()
+    await line.fill('Depo test ürünü')
+    await page.getByText(/Birden fazla ürün var/).waitFor()
+    await line.fill('inv-001')
+    assert.equal(await page.getByLabel('Birim fiyat (₺)').inputValue(), '12')
+    await line.press('Enter')
+    assert(await page.getByLabel('Miktar').evaluate(input => input === document.activeElement), 'Scanner Enter should focus quantity')
+    await page.getByLabel('Miktar').fill('1,25')
+    await checkLayout('teklif')
+    await button('Taslağı kaydet').click()
+    await button('Düzenle').click()
+    await page.getByLabel('Miktar').fill('1,5')
+    await button('Taslağı kaydet').click()
+    await button('Faturaya çevir').click()
+    await button('Kopyasını oluştur').waitFor()
+    const invoiceId = new URL(page.url()).pathname.split('/').at(-1)!
+    const [invoice] = await sql`select i.current_account_id, l.product_id, l.quantity from invoices i
+      join invoice_lines l on l.invoice_id=i.id where i.id=${invoiceId}`
+    assert.deepEqual([invoice.current_account_id, invoice.product_id, Number(invoice.quantity)], ['CARI-001', product.id, 1.5])
+    await nav('Stok')
+    await button('Yeni depo').click()
+    await dialog.getByLabel('Depo adı').fill('İkinci şube')
+    await save('Depoyu kaydet')
+    const [warehouse] = await sql`select id from warehouses where name='İkinci şube'`
+    assert(warehouse)
+    await nav('Satın Alma')
+    await page.getByText('Siparişler yüklenemedi.', {exact:false}).first().waitFor()
+    await button('Tekrar dene').first().click()
+    await nav('SPA-2024-0001')
+    await button('Siparişi iptal et').click()
+    await save('Vazgeç')
+    await button('Siparişi iptal et').click()
+    await save('İptali onayla')
+    await page.getByText('İptal edildi', {exact:true}).first().waitFor()
+    assert.equal(await button('Teslimi kaydet').count(), 0)
+    assert.equal(await button('Siparişi iptal et').count(), 0)
+    await nav('Yeni sipariş')
+    assert.equal(await page.getByLabel('Tedarikçi',{exact:true}).inputValue(), '')
+    await page.getByLabel('Tedarikçi',{exact:true}).fill('CARI-005')
+    await page.getByLabel('Teslim deposu').selectOption(warehouse.id)
+    await line.fill('INV-001')
+    assert.equal(await page.getByLabel('Birim fiyat (₺)').inputValue(), '8.75')
+    await page.getByLabel('Miktar').fill('3,5')
+    await button('Satır ekle').click()
+    assert.equal(await page.getByLabel('Ürün / Hizmet').count(), 2)
+    await button('2. satırı sil').click()
+    await checkLayout('siparis')
+    await button('Siparişi kaydet').click()
+    await page.getByLabel('Toplam teslim alınan').fill('1,25')
+    const orderId = new URL(page.url()).pathname.split('/').at(-1)!
+    await button('Teslimi kaydet').click()
+    await page.getByText('Kısmi teslim', {exact:true}).first().waitFor()
+    assert.equal(await button('Siparişi iptal et').count(), 0)
+    const movements = () => sql`select id,qty,product_id,warehouse_id from stock_movements
+      where related_doc_type='purchase_order' and related_doc_id=${orderId} order by created_at,id`
+    const first = await movements()
+    assert.equal(first.length,1)
+    assert.deepEqual([first[0].product_id,first[0].warehouse_id,Number(first[0].qty)], [product.id,warehouse.id,1.25])
+    await button('Kalanları doldur').click()
+    await button('Teslimi kaydet').click()
+    await page.getByText('Teslim alındı', {exact:true}).first().waitFor()
+    const received = await movements()
+    assert.equal(received.length,2)
+    assert.deepEqual(received[0], first[0])
+    assert.equal(Number(received[1].qty),2.25)
+    const [order] = await sql`select current_account_id from purchase_orders where id=${orderId}`
+    assert.equal(order.current_account_id,'CARI-005')
+    await nav('Sipariş listesi')
+    await page.getByRole('searchbox', {name:'Sipariş ara'}).fill(orderId)
+    await page.getByLabel('Sipariş durumu').selectOption('received')
+    const download = page.waitForEvent('download')
+    await button('Excel indir').click()
+    const file = await download
+    assert.equal(file.suggestedFilename(), 'satin-alma.xlsx')
+    const { Workbook } = (await import('exceljs')).default
+    const workbook = new Workbook()
+    await workbook.xlsx.readFile(await file.path())
+    const [summary, lines] = workbook.worksheets
+    assert.equal(summary.rowCount, 2)
+    assert.equal(summary.getCell('A2').value, orderId)
+    assert.equal(lines.rowCount, 2)
+    assert.equal(lines.getCell('B2').value, 'INV-001')
+    assert.equal(lines.getCell('E2').value, 3.5)
+    assert.equal(lines.getCell('F2').value, 0)
+    await nav('Stok')
+    await page.getByText('3,5 kg', {exact:true}).first().waitFor()
+    await checkLayout('stok')
+    console.log('Browser + PostgreSQL: warehouses, quote conversion, cancellation, partial receipts and filtered purchase workbook OK')
+    return
+  }
   if (scenario === 'sales') {
     await nav('Kasa & Banka')
     await button('Yeni hesap').click()

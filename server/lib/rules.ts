@@ -1,5 +1,6 @@
+import { HTTPException } from 'hono/http-exception'
 import { istanbulDate } from '../../lib/data/follow-up'
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import {
   currentAccounts,
@@ -7,7 +8,6 @@ import {
   invoiceLines,
   invoices,
   products,
-  purchaseOrderLines,
   purchaseOrders,
   stockMovements,
   transactions,
@@ -133,54 +133,31 @@ export async function createStockOutForInvoice(
   })))
 }
 
+// Each receipt appends only the newly delivered units. Prior movements keep their actor, date and warehouse.
 export async function createStockInForPurchaseOrder(
-  purchaseOrderId: string,
-  userId?: string,
-  exec: DbExecutor = db,
+  order: { id: string; tenantId: string; warehouseId?: string | null },
+  lines: Array<{ productId?: string | null; unitPrice: string | number; receivedQty: number }>,
+  userId: string | undefined,
+  tx: DbExecutor,
 ) {
-  const [purchaseOrder] = await exec
-    .select()
-    .from(purchaseOrders)
-    .where(eq(purchaseOrders.id, purchaseOrderId))
-  if (!purchaseOrder) {
-    return
+  const items = lines.flatMap(line => line.productId && line.receivedQty > 0 ? [{
+    productId: line.productId, qty: String(line.receivedQty), unitCost: String(line.unitPrice),
+  }] : [])
+  if (!items.length) return
+  const [warehouse] = await tx.select({id: warehouses.id}).from(warehouses)
+    .where(and(eq(warehouses.tenantId, order.tenantId), eq(warehouses.active, true),
+      order.warehouseId ? eq(warehouses.id, order.warehouseId) : undefined))
+    .orderBy(asc(warehouses.createdAt), asc(warehouses.id)).limit(1).for('share')
+  if (!warehouse) throw new HTTPException(409, {message:'Teslim için aktif bir depo gerekli.'})
+  if (!order.warehouseId) {
+    await tx.update(purchaseOrders).set({warehouseId: warehouse.id})
+      .where(and(eq(purchaseOrders.id, order.id), eq(purchaseOrders.tenantId, order.tenantId)))
   }
-
-  await exec
-    .delete(stockMovements)
-    .where(
-      and(
-        eq(stockMovements.relatedDocType, 'purchase_order'),
-        eq(stockMovements.relatedDocId, purchaseOrderId),
-        ...(purchaseOrder.tenantId ? [eq(stockMovements.tenantId, purchaseOrder.tenantId)] : []),
-      ),
-    )
-
-  const lines = await exec
-    .select()
-    .from(purchaseOrderLines)
-    .where(eq(purchaseOrderLines.purchaseOrderId, purchaseOrderId))
-
-  const defaultWarehouseId =
-    purchaseOrder.warehouseId ?? (await resolveDefaultWarehouseId(purchaseOrder.tenantId, exec))
-
-  for (const line of lines) {
-    if (!line.productId || Number(line.receivedQty ?? 0) <= 0) {
-      continue
-    }
-    await exec.insert(stockMovements).values({
-      tenantId: purchaseOrder.tenantId,
-      productId: line.productId,
-      warehouseId: defaultWarehouseId,
-      type: 'in',
-      qty: String(line.receivedQty),
-      unitCost: String(line.unitPrice),
-      relatedDocType: 'purchase_order',
-      relatedDocId: purchaseOrderId,
-      note: 'Satin alma kaynakli stok girisi',
-      createdBy: userId,
-    })
-  }
+  await tx.insert(stockMovements).values(items.map(item => ({
+    ...item, tenantId: order.tenantId, warehouseId: warehouse.id, type: 'in',
+    relatedDocType: 'purchase_order', relatedDocId: order.id,
+    note: 'Satın alma teslimi', createdBy: userId,
+  })))
 }
 
 export async function createInvoicePaymentTransaction(
@@ -247,6 +224,8 @@ export async function createInvoicePaymentTransaction(
   return total
 }
 
+export const currentAccountBalance = sql<string>`coalesce(sum(case when ${transactions.type} = 'income' then ${transactions.amount} else -${transactions.amount} end), 0)`.mapWith(Number)
+
 export async function calculateCurrentAccountBalance(
   currentAccountId: string,
   tenantId?: string,
@@ -254,7 +233,7 @@ export async function calculateCurrentAccountBalance(
 ) {
   const [result] = await exec
     .select({
-      balance: sql<string>`coalesce(sum(case when ${transactions.type} = 'income' then ${transactions.amount} else -${transactions.amount} end), 0)`,
+      balance: currentAccountBalance,
     })
     .from(transactions)
     .where(
@@ -268,10 +247,29 @@ export async function calculateCurrentAccountBalance(
 }
 
 export async function attachProductStocks<T extends { id: string; tenantId?: string | null }>(items: T[]) {
-  return Promise.all(
-    items.map(async (item) => ({
-      ...item,
-      totalStock: await getProductStock(item.id, item.tenantId ?? undefined),
-    })),
-  )
+  if (!items.length) return []
+
+  const idsByTenant = new Map<string | null, string[]>()
+  for (const item of items) {
+    const tenantId = item.tenantId ?? null
+    const ids = idsByTenant.get(tenantId)
+    if (ids) ids.push(item.id)
+    else idsByTenant.set(tenantId, [item.id])
+  }
+
+  const scopes = Array.from(idsByTenant, ([tenantId, ids]) => and(
+    tenantId === null ? isNull(stockMovements.tenantId) : eq(stockMovements.tenantId, tenantId),
+    inArray(stockMovements.productId, ids),
+  ))
+  const balances = await db.select({
+    tenantId: stockMovements.tenantId,
+    productId: stockMovements.productId,
+    qty: sql<string>`sum(case when ${stockMovements.type} = 'out' then -${stockMovements.qty} else ${stockMovements.qty} end)`,
+  }).from(stockMovements).where(or(...scopes)).groupBy(stockMovements.tenantId, stockMovements.productId)
+
+  const totals = new Map(balances.map(row => [`${row.tenantId}:${row.productId}`, toNumber(row.qty)]))
+  return items.map(item => ({
+    ...item,
+    totalStock: totals.get(`${item.tenantId ?? null}:${item.id}`) ?? 0,
+  }))
 }

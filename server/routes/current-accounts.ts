@@ -1,12 +1,12 @@
 import { Hono } from 'hono'
-import { and, eq, ilike, inArray, sql, type SQL } from 'drizzle-orm'
+import { and, asc, eq, getTableColumns, ilike, inArray, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../db/client'
 import { currentAccounts, invoices, transactions } from '../db/schema'
 import { price } from '../lib/inventory'
-import { calculateCurrentAccountBalance } from '../lib/rules'
+import { calculateCurrentAccountBalance, currentAccountBalance } from '../lib/rules'
 import { insertWithGeneratedId, nextSequenceId } from '../lib/ids'
-import { created, fail, ok } from '../lib/http'
+import { created, fail, ok, pagination } from '../lib/http'
 import { validate } from '../middleware/validate'
 
 const accountSchema = z.object({
@@ -36,13 +36,7 @@ currentAccountsRoutes.get('/', async (c) => {
   if (!tenantId) return fail(c, 403, 'Tenant scope required')
   const type = c.req.query('type')
   const search = c.req.query('search')
-  const page = Number(c.req.query('page') ?? 1)
-  const requestedLimit = Number(c.req.query('limit') ?? 50)
-  if (![page, requestedLimit].every(value => Number.isInteger(value) && value > 0 && value <= 2_147_483_647)) {
-    return fail(c, 400, 'Geçersiz sayfa veya kayıt sayısı.')
-  }
-  const limit = Math.min(100, requestedLimit)
-  const offset = (page - 1) * limit
+  const { page, limit, offset } = pagination(c)
   const filters: SQL[] = [
     eq(currentAccounts.tenantId, tenantId),
     type ? eq(currentAccounts.type, type) : undefined,
@@ -52,9 +46,15 @@ currentAccountsRoutes.get('/', async (c) => {
 
   const [items, countResult] = await Promise.all([
     db
-      .select()
+      .select({ ...getTableColumns(currentAccounts), balance: currentAccountBalance })
       .from(currentAccounts)
+      .leftJoin(transactions, and(
+        eq(transactions.currentAccountId, currentAccounts.id),
+        eq(transactions.tenantId, currentAccounts.tenantId),
+      ))
       .where(and(...filters))
+      .groupBy(currentAccounts.id)
+      .orderBy(asc(currentAccounts.id))
       .limit(limit)
       .offset(offset),
     db
@@ -63,14 +63,8 @@ currentAccountsRoutes.get('/', async (c) => {
       .where(and(...filters)),
   ])
 
-  const withBalance = await Promise.all(
-    items.map(async (item) => ({
-      ...item,
-      balance: await calculateCurrentAccountBalance(item.id, tenantId),
-    })),
-  )
   const total = Number(countResult[0]?.count ?? 0)
-  return ok(c, withBalance, { total, page, limit, pages: Math.ceil(total / limit) })
+  return ok(c, items, { total, page, limit, pages: Math.ceil(total / limit) })
 })
 
 currentAccountsRoutes.get('/:id', async (c) => {

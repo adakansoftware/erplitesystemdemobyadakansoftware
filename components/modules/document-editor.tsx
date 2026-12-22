@@ -12,6 +12,7 @@ import { useProducts } from '@/hooks/queries/use-products'
 import { useCurrentAccounts } from '@/hooks/queries/use-current-accounts'
 import { istanbulDate } from '@/lib/data/follow-up'
 import { invoiceTotals, type Invoice } from '@/lib/data/invoices'
+import type { Quotation } from '@/lib/data/quotations'
 import { parseDecimal } from './form-number'
 
 const money = new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' })
@@ -26,7 +27,7 @@ function reference(name: string, id?: string, text = name, ambiguous = false) {
 
 function buildLookup<T extends Named>(rows: T[], fields: (row: T) => string[]) {
   const matches = new Map<string, T | null>()
-  const normalize = (value: string) => value.trim().normalize('NFC').toLocaleLowerCase('tr-TR')
+  const normalize = (value: string) => value.trim().normalize('NFC').toLocaleLowerCase('tr-TR').replaceAll('ı', 'i')
   const options = rows.map((row) => {
     const parts = [row.name, ...fields(row), row.id].filter(Boolean)
     const label = parts.join(' · ')
@@ -46,17 +47,17 @@ function buildLookup<T extends Named>(rows: T[], fields: (row: T) => string[]) {
   }
 }
 
-export function invoiceError(error: unknown) {
+export function documentError(error: unknown) {
   const message = error instanceof Error ? error.message : ''
   const translations: Record<string, string> = {
     'Insufficient stock': 'Stok yetersiz. Ürün miktarlarını kontrol edin.',
     'Product not found': 'Ürün bulunamadı. Listeden yeniden seçin.',
-    'Current account not found': 'Cari hesap bulunamadı. Müşteriyi yeniden seçin.',
+    'Current account not found': 'Cari hesap bulunamadı. Listeden yeniden seçin.',
     'Only draft invoices can be updated': 'Yalnızca taslak faturalar düzenlenebilir.',
     'Invoice not found': 'Fatura bulunamadı. Listeyi yenileyin.',
-    'Failed to fetch': 'Bağlantı kesildi. Yeniden kaydetmeden önce fatura listesini kontrol edin.',
+    'Failed to fetch': 'Bağlantı kesildi. Yeniden kaydetmeden önce belge listesini kontrol edin.',
   }
-  return translations[message] ?? (message || 'Fatura kaydedilemedi.')
+  return translations[message] ?? (message || 'Belge kaydedilemedi.')
 }
 
 function dateAfter(date: string, days: number) {
@@ -65,34 +66,73 @@ function dateAfter(date: string, days: number) {
   return next.toISOString().slice(0, 10)
 }
 
-export function InvoiceEditor({ invoice, copy = false, close }: {
-  invoice?: Invoice
-  copy?: boolean
-  close?: () => void
-}) {
-  const { products, currentAccounts, createInvoice, updateInvoice } = useErpCollections()
+const editorLabels = {
+  invoice: {
+    path: '/faturalar', title: 'Yeni fatura', name: 'Fatura', party: 'Müşteri',
+    issue: 'Fatura tarihi', due: 'Vade tarihi', days: 30, submit: 'Taslağı kaydet',
+    hint: 'Taslak ürün stoklarını ayırır. Müşteriye gönderilmez.',
+  },
+  quotation: {
+    path: '/teklifler', title: 'Yeni teklif', name: 'Teklif', party: 'Müşteri',
+    issue: 'Teklif tarihi', due: 'Geçerlilik tarihi', days: 14, submit: 'Taslağı kaydet',
+    hint: 'Teklif taslağı stok ayırmaz. Müşteriye gönderilmez.',
+  },
+  purchase: {
+    path: '/satin-alma', title: 'Yeni sipariş', name: 'Sipariş', party: 'Tedarikçi',
+    issue: 'Sipariş tarihi', due: 'Beklenen teslim', days: 7, submit: 'Siparişi kaydet',
+    hint: 'Sipariş kaydedilir. Stok, teslim aldığınız miktar kadar artar.',
+  },
+}
+
+type EditorProps = { close?: () => void } & (
+  | { kind: 'invoice'; invoice?: Invoice; copy?: boolean }
+  | { kind: 'quotation'; quotation?: Quotation }
+  | { kind: 'purchase' }
+)
+
+export function DocumentEditor(props: EditorProps) {
+  const { kind, close } = props
+  const labels = editorLabels[kind]
+  const purchase = kind === 'purchase'
+  const copy = kind === 'invoice' && props.copy
+  const invoice = kind === 'invoice' ? props.invoice : undefined
+  const quotation = kind === 'quotation' ? props.quotation : undefined
+  const source = invoice ?? quotation
+  const existing = copy ? undefined : source
+  const {
+    products, currentAccounts, warehouses, hydrated, createInvoice, updateInvoice,
+    createQuotation, updateQuotation, createPurchaseOrder, refreshPurchases, collectionErrors,
+  } = useErpCollections()
   const productQuery = useProducts()
   const accountQuery = useCurrentAccounts()
-  const loading = productQuery.isPending || accountQuery.isPending
-  const failed = productQuery.isError || accountQuery.isError
+  const loading = productQuery.isPending || accountQuery.isPending || (purchase && !hydrated)
+  const warehouseError = purchase && collectionErrors.warehouses
+  const failed = productQuery.isError || accountQuery.isError || !!warehouseError
   const router = useRouter()
-  const existing = copy ? undefined : invoice
-  const [customer, setCustomer] = useState(() => reference(invoice?.customer ?? '', invoice?.currentAccountId))
-  const [issue, setIssue] = useState(() => existing?.issueDate ?? istanbulDate())
-  const [due, setDue] = useState(() => existing?.dueDate ?? dateAfter(issue, 30))
-  const [note, setNote] = useState(invoice?.note ?? '')
+  const [customer, setCustomer] = useState(() => reference(source?.customer ?? '', source?.currentAccountId))
+  const [issue, setIssue] = useState(() => (!copy && invoice?.issueDate) || quotation?.date || istanbulDate())
+  const [due, setDue] = useState(() => (!copy && invoice?.dueDate) || quotation?.validUntil || dateAfter(issue, labels.days))
+  const [note, setNote] = useState(source?.note ?? '')
+  const [owner, setOwner] = useState('')
+  const [depot, setDepot] = useState('')
+  const activeWarehouses = warehouses.filter(row => row.status === 'active')
+  const warehouseId = depot || (activeWarehouses.length === 1 ? activeWarehouses[0].id : '')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const submitting = useRef(false)
-  const [lines, setLines] = useState(() => invoice?.lines.length ? invoice.lines.map((line, id) => ({
+  const [lines, setLines] = useState(() => source?.lines.length ? source.lines.map((line, id) => ({
     id, product: reference(line.product, line.productId), quantity: String(line.quantity), unitPrice: String(line.unitPrice), taxRate: String(line.taxRate),
   })) : [{ id: 0, ...emptyLine }])
   const nextId = useRef(lines.length)
+  const quantityFields = useRef(new Map<number, HTMLInputElement>())
   const catalog = useMemo(() => buildLookup(
     products.filter((product) => product.status === 'active'),
     (product) => [product.sku, product.barcode],
   ), [products])
-  const accounts = useMemo(() => buildLookup(currentAccounts, (account) => [account.taxNumber]), [currentAccounts])
+  const accounts = useMemo(() => buildLookup(
+    purchase ? currentAccounts.filter(account => account.type === 'supplier') : currentAccounts,
+    account => [account.taxNumber],
+  ), [currentAccounts, purchase])
   const productById = useMemo(() => new Map(products.map((product) => [product.id, product])), [products])
   const items = lines.map(({ product, quantity, unitPrice, taxRate }) => ({
     product: product.name.trim(), productId: product.id,
@@ -107,8 +147,9 @@ export function InvoiceEditor({ invoice, copy = false, close }: {
 
   function validate() {
     if (customer.ambiguous) return 'Birden fazla cari eşleşiyor. Listeden cari koduyla seçim yapın.'
-    if (!customer.name.trim() || customer.name.length > 255) return 'Müşteri adı 1–255 karakter olmalı.'
-    if (!issue || !due || due < issue) return 'Vade tarihi fatura tarihinden önce olamaz.'
+    if (!customer.name.trim() || customer.name.length > 255) return labels.party + ' adı 1–255 karakter olmalı.'
+    if (!issue || !due || due < issue) return labels.due + ' belge tarihinden önce olamaz.'
+    if (purchase && !activeWarehouses.some(row => row.id === warehouseId)) return 'Aktif bir teslim deposu seçin.'
     for (const [index, item] of items.entries()) {
       const row = `${index + 1}. satırda`
       if (lines[index].product.ambiguous) return `${row} birden fazla ürün eşleşiyor. SKU veya barkodla seçim yapın.`
@@ -117,7 +158,7 @@ export function InvoiceEditor({ invoice, copy = false, close }: {
       if (!(item.unitPrice >= 0)) return `${row} fiyat negatif olamaz. En fazla iki ondalık basamak kullanın.`
       if (!(item.taxRate >= 0 && item.taxRate <= 100)) return `${row} KDV 0–100 arasında, en fazla iki ondalık basamaklı olmalı.`
     }
-    if (totals.total >= 1e13) return 'Fatura toplamı işlem sınırını aşıyor.'
+    if (totals.total >= 1e13) return 'Belge toplamı işlem sınırını aşıyor.'
     return ''
   }
 
@@ -129,16 +170,33 @@ export function InvoiceEditor({ invoice, copy = false, close }: {
     submitting.current = true
     setPending(true)
     try {
-      const payload = {
-        currentAccountId: customer.id, customer: customer.name.trim(), issueDate: issue, dueDate: due, note: note.trim(),
-        status: 'draft' as const, lines: items, relatedQuotation: existing?.relatedQuotation,
+      const party = customer.name.trim()
+      const common = { currentAccountId: customer.id, note: note.trim() }
+      let result: { id: string }
+      if (purchase) {
+        result = await createPurchaseOrder({
+          ...common, supplier: party, orderDate: issue, expectedDate: due, warehouseId,
+          lines: items.map(({ quantity, ...line }) => ({ ...line, qty: quantity })),
+        })
+      } else if (kind === 'quotation') {
+        const quote = {
+          ...common, customer: party, date: issue, validUntil: due, lines: items,
+          note: owner.trim() ? [common.note, 'Sorumlu: ' + owner.trim()].filter(Boolean).join('\n') : common.note,
+        }
+        result = quotation ? await updateQuotation(quotation.id, quote) : await createQuotation(quote)
+      } else {
+        const draft = {
+          ...common, customer: party, issueDate: issue, dueDate: due, lines: items,
+          relatedQuotation: copy ? undefined : invoice?.relatedQuotation,
+        }
+        result = existing ? await updateInvoice(existing.id, draft) : await createInvoice(draft)
       }
-      const result = existing ? await updateInvoice(existing.id, payload) : await createInvoice(payload)
-      toast.success('Taslak kaydedildi')
+      if (!result?.id) throw new Error('Kayıt doğrulanamadı. Belge listesini kontrol edin.')
+      toast.success(purchase ? 'Sipariş kaydedildi.' : 'Taslak kaydedildi.')
       if (existing && close) close()
-      else router.push('/faturalar/' + result.id)
+      else router.push(labels.path + '/' + result.id)
     } catch (error) {
-      setError(invoiceError(error))
+      setError(documentError(error))
       submitting.current = false
       setPending(false)
     }
@@ -148,17 +206,18 @@ export function InvoiceEditor({ invoice, copy = false, close }: {
     <form className="space-y-5" onChange={() => setError('')} onSubmit={(event) => { event.preventDefault(); void save() }}>
       <div className="flex items-center gap-3">
         <Button type="button" variant="outline" size="icon" aria-label="Geri dön" disabled={pending}
-          onClick={() => close ? close() : router.push('/faturalar')}><ArrowLeft /></Button>
-        <h1 className="text-2xl font-semibold tracking-tight">{existing?.id ?? 'Yeni fatura'}</h1>
-        <span className="rounded-md bg-accent px-2 py-1 text-xs font-medium text-accent-foreground">Taslak</span>
+          onClick={() => close ? close() : router.push(labels.path)}><ArrowLeft /></Button>
+        <h1 className="text-2xl font-semibold tracking-tight">{existing?.id ?? labels.title}</h1>
+        <span className="rounded-md bg-accent px-2 py-1 text-xs font-medium text-accent-foreground">{purchase ? 'Sipariş' : 'Taslak'}</span>
       </div>
       {copy && invoice && (
         <p className="text-sm text-muted-foreground">{invoice.id} kopyası. Yeni taslak siz kaydedince oluşur.</p>
       )}
       {failed && (
         <div role="alert" className="flex items-center gap-3 text-sm">
-          Ürün veya cari listesi yüklenemedi.
+          {warehouseError ? 'Depo listesi yüklenemedi.' : 'Ürün veya cari listesi yüklenemedi.'}
           <Button type="button" variant="outline" onClick={() => {
+            if (warehouseError) void refreshPurchases()
             if (productQuery.isError) void productQuery.refetch()
             if (accountQuery.isError) void accountQuery.refetch()
           }}>Tekrar dene</Button>
@@ -168,8 +227,8 @@ export function InvoiceEditor({ invoice, copy = false, close }: {
         <fieldset disabled={pending || loading || failed} className="min-w-0 divide-y rounded-xl border bg-card text-sm">
           <div className="grid grid-cols-2 gap-4 p-5 sm:grid-cols-[minmax(0,1fr)_9rem_9rem]">
             <div className="col-span-2 min-w-0 sm:col-span-1">
-              <label className="flex flex-col gap-2 font-medium">Müşteri
-                <Input id="invoice-customer" className="h-10 font-normal" required list="customers" placeholder="Ad, cari kodu veya vergi no."
+              <label className="flex flex-col gap-2 font-medium">{labels.party}
+                <Input id={purchase ? 'purchase-supplier' : kind + '-customer'} className="h-10 font-normal" required list="customers" placeholder="Ad, cari kodu veya vergi no."
                   autoComplete="off" aria-describedby="customer-link" aria-invalid={customer.ambiguous}
                   value={customer.text} onChange={(event) => setCustomer(accounts.resolve(event.target.value).value)} />
               </label>
@@ -186,16 +245,30 @@ export function InvoiceEditor({ invoice, copy = false, close }: {
                 )}
               </div>
             </div>
-            <label className="min-w-0 flex flex-col gap-2 font-medium">Fatura tarihi
+            <label className="min-w-0 flex flex-col gap-2 font-medium">{labels.issue}
               <Input required type="date" className="h-10 font-normal" value={issue} onChange={(event) => {
                 const date = event.target.value
-                if (date && (!due || due < date || (issue && due === dateAfter(issue, 30)))) setDue(dateAfter(date, 30))
+                if (date && (!due || due < date || (issue && due === dateAfter(issue, labels.days)))) setDue(dateAfter(date, labels.days))
                 setIssue(date)
               }} />
             </label>
-            <label className="min-w-0 flex flex-col gap-2 font-medium">Vade tarihi
+            <label className="min-w-0 flex flex-col gap-2 font-medium">{labels.due}
               <Input required type="date" className="h-10 font-normal" min={issue} value={due} onChange={(event) => setDue(event.target.value)} />
             </label>
+            {purchase && <label className="col-span-full grid min-w-0 gap-2 font-medium">Teslim deposu
+              <select required className="h-10 w-full min-w-0 truncate rounded-lg border bg-card px-3 font-normal"
+                value={warehouseId} onChange={event => setDepot(event.target.value)}>
+                <option value="">Depo seçin</option>
+                {activeWarehouses.map(row => <option value={row.id} key={row.id}>{row.name} · {row.id}</option>)}
+              </select>
+            </label>}
+            {purchase && !loading && !warehouseError && !activeWarehouses.length && (
+              <p role="alert" className="col-span-full text-destructive">Sipariş için önce Stok ekranından depo ekleyin.</p>
+            )}
+            {kind === 'quotation' && !existing && <label className="col-span-full grid min-w-0 gap-2 font-medium">Sorumlu
+              <Input className="h-10 font-normal" value={owner} maxLength={255} placeholder="İsteğe bağlı"
+                onChange={event => setOwner(event.target.value)} />
+            </label>}
           </div>
           <div className="p-5">
             <h2 className="mb-4 text-base font-semibold">Ürün ve hizmetler</h2>
@@ -207,12 +280,20 @@ export function InvoiceEditor({ invoice, copy = false, close }: {
                     Ürün / Hizmet
                     <Input required list="products" className="h-10 text-foreground" placeholder="Ürün, SKU, barkod veya hizmet"
                       autoComplete="off" value={row.product.text} aria-invalid={row.product.ambiguous}
-                      aria-describedby={`invoice-link-${row.id}`}
+                      aria-describedby={`document-line-${row.id}`}
+                      onKeyDown={event => {
+                        if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+                        // A barcode reader may send Enter immediately after the last digit.
+                        event.preventDefault()
+                        const quantity = quantityFields.current.get(row.id)
+                        quantity?.focus()
+                        quantity?.select()
+                      }}
                       onChange={(event) => {
                         const { match, value: product } = catalog.resolve(event.target.value)
                         change(row.id, {
                           product,
-                          ...(match ? { unitPrice: String(match.salePrice), taxRate: String(match.taxRate) }
+                          ...(match ? { unitPrice: String(purchase ? match.supplierPrice : match.salePrice), taxRate: String(match.taxRate) }
                             : row.product.id ? { unitPrice: '', taxRate: '20' } : {}),
                         })
                       }} />
@@ -221,6 +302,10 @@ export function InvoiceEditor({ invoice, copy = false, close }: {
                     <label key={key} className="min-w-0 flex flex-col gap-1.5 text-xs text-muted-foreground">
                       {{ quantity: 'Miktar', unitPrice: 'Birim fiyat (₺)', taxRate: 'KDV (%)' }[key]}
                       <Input required type="text" inputMode="decimal"
+                        ref={key === 'quantity' ? input => {
+                          if (input) quantityFields.current.set(row.id, input)
+                          else quantityFields.current.delete(row.id)
+                        } : undefined}
                         className="h-10 px-2 text-foreground tabular-nums" placeholder="0,00" value={row[key]}
                         onChange={(event) => change(row.id, { [key]: event.target.value })} />
                     </label>
@@ -229,7 +314,7 @@ export function InvoiceEditor({ invoice, copy = false, close }: {
                     aria-label={(index + 1) + '. satırı sil'} disabled={lines.length === 1}
                     onClick={() => setLines(lines.filter((line) => line.id !== row.id))}><Trash2 /></Button>
                   <div className={`flex min-w-0 flex-wrap justify-end gap-x-4 gap-y-1 text-xs text-muted-foreground lg:col-span-full lg:pr-11 ${lines.length === 1 ? 'col-span-full' : 'col-span-2'}`}>
-                    <div id={`invoice-link-${row.id}`} className="mr-auto flex min-w-0 flex-wrap items-center gap-x-2 wrap-anywhere">
+                    <div id={`document-line-${row.id}`} className="mr-auto flex min-w-0 flex-wrap items-center gap-x-2 wrap-anywhere">
                       {row.product.ambiguous ? <span className="text-destructive">Birden fazla ürün var. SKU veya barkodla seçin.</span>
                         : row.product.id ? <span>{row.product.name} · {productById.get(row.product.id)?.sku || row.product.id}</span>
                           : row.product.name && <span>Hizmet · Stok değişmez</span>}
@@ -250,13 +335,13 @@ export function InvoiceEditor({ invoice, copy = false, close }: {
             }}><Plus />Satır ekle</Button>
           </div>
           <div className="p-5">
-            <label className="flex flex-col gap-2 font-medium"><span>Fatura notu <span className="font-normal text-muted-foreground">(isteğe bağlı)</span></span>
+            <label className="flex flex-col gap-2 font-medium"><span>{labels.name} notu <span className="font-normal text-muted-foreground">(isteğe bağlı)</span></span>
               <Textarea className="font-normal" placeholder="Ödeme koşulları veya açıklama" value={note} onChange={(event) => setNote(event.target.value)} />
             </label>
           </div>
         </fieldset>
         <aside className="space-y-4 rounded-xl border bg-card p-5 text-sm tabular-nums xl:sticky xl:top-24">
-          <h2 className="text-base font-semibold">Fatura özeti</h2>
+          <h2 className="text-base font-semibold">{labels.name} özeti</h2>
           <p className="flex justify-between text-muted-foreground">Ara toplam <span>{amount(totals.subtotal)}</span></p>
           <p className="flex justify-between text-muted-foreground">KDV <span>{amount(totals.tax)}</span></p>
           <div aria-live="polite" className="border-t pt-4">
@@ -264,8 +349,8 @@ export function InvoiceEditor({ invoice, copy = false, close }: {
             <p className="mt-1 break-words text-2xl font-semibold tracking-tight">{amount(totals.total)}</p>
           </div>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-          <Button type="submit" className="h-10 w-full" disabled={pending || loading || failed}><Check />{pending ? 'Kaydediliyor…' : 'Taslağı kaydet'}</Button>
-          <p className="text-center text-xs text-muted-foreground">Taslak ürün stoklarını ayırır. Müşteriye gönderilmez.</p>
+          <Button type="submit" className="h-10 w-full" disabled={pending || loading || failed}><Check />{pending ? 'Kaydediliyor…' : labels.submit}</Button>
+          <p className="text-center text-xs text-muted-foreground">{labels.hint}</p>
         </aside>
       </div>
     </form>

@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { and, eq, ilike, inArray, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, ilike, inArray, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../db/client'
 import { requireActiveAccount } from '../lib/account'
@@ -10,7 +10,7 @@ import { invalidate, tenantCachePattern } from '../lib/cache'
 import { eventBus } from '../lib/event-bus'
 import { insertWithGeneratedId, nextDocumentId } from '../lib/ids'
 import { createDraft, documentRows, salesLines, saveDocument } from '../lib/sales'
-import { created, fail, ok } from '../lib/http'
+import { created, fail, ok, pagination } from '../lib/http'
 import { escapeHtml } from '../lib/html'
 import { sendMail } from '../lib/mailer'
 import { requireRole } from '../middleware/auth'
@@ -41,9 +41,7 @@ quotationsRoutes.get('/', async (c) => {
   const tenantId = c.get('tenantId')
   const status = c.req.query('status')
   const search = c.req.query('search')
-  const page = Math.max(1, Number(c.req.query('page') ?? 1))
-  const limit = Math.min(100, Number(c.req.query('limit') ?? 50))
-  const offset = (page - 1) * limit
+  const { page, limit, offset } = pagination(c)
   const filters: SQL[] = [
     tenantId ? eq(quotations.tenantId, tenantId) : undefined,
     status ? eq(quotations.status, status) : undefined,
@@ -54,6 +52,7 @@ quotationsRoutes.get('/', async (c) => {
       .select()
       .from(quotations)
       .where(filters.length ? and(...filters) : undefined)
+      .orderBy(desc(quotations.date), desc(quotations.id))
       .limit(limit)
       .offset(offset),
     db
@@ -121,6 +120,7 @@ quotationsRoutes.post('/', validate(quotationSchema), async (c) => {
   const body = c.get('validatedBody') as z.infer<typeof quotationSchema>
   const tenantId = c.get('tenantId')
   if (!tenantId) return fail(c, 403, 'Tenant scope required')
+  if (body.status && body.status !== 'draft') return fail(c, 422, 'Yeni teklif taslak olarak oluşturulmalıdır.')
   if (body.date > body.validUntil) return fail(c, 422, 'Teklif geçerlilik tarihi hatalı.')
   const missing = await checkReferences(tenantId, body)
   if (missing) return fail(c, 404, missing)
@@ -154,6 +154,17 @@ quotationsRoutes.put('/:id', validate(quotationSchema.partial()), async (c) => {
     const [quotation] = await tx.select().from(quotations).where(scope).for('update')
     if (!quotation) return { code: 404 as const, error: 'Quotation not found' }
     if (quotation.convertedToInvoiceId) return { code: 409 as const, error: 'Faturalanmış teklif değiştirilemez.' }
+    const editsContent = Object.keys(body).some(key => key !== 'status')
+    if (editsContent && quotation.status !== 'draft') {
+      return { code: 409 as const, error: 'Yalnızca taslak tekliflerin içeriği düzenlenebilir.' }
+    }
+    if (body.status && body.status !== quotation.status) {
+      const allowed = quotation.status === 'draft' ? body.status === 'sent'
+        : quotation.status === 'sent' && ['accepted', 'rejected', 'expired'].includes(body.status)
+      if (!allowed) return { code: 409 as const, error: 'Geçersiz teklif durum değişikliği.' }
+    } else if (!editsContent) {
+      return { updated: quotation, notify: false }
+    }
     await requireActiveAccount(tx, tenantId, body.currentAccountId === undefined ? quotation.currentAccountId : body.currentAccountId)
     const { lines, ...header } = body
     if ((header.date ?? quotation.date) > (header.validUntil ?? quotation.validUntil)) {
@@ -183,7 +194,7 @@ quotationsRoutes.put('/:id', validate(quotationSchema.partial()), async (c) => {
   return ok(c, { id })
 })
 
-quotationsRoutes.delete('/:id', async (c) => {
+quotationsRoutes.delete('/:id', requireRole('admin', 'manager'), async (c) => {
   const id = c.req.param('id')
   const tenantId = c.get('tenantId')
   if (!tenantId) return fail(c, 403, 'Tenant scope required')
@@ -209,7 +220,13 @@ quotationsRoutes.post('/:id/convert-to-invoice', requireRole('admin', 'manager')
     const scope = and(eq(quotations.id, id), eq(quotations.tenantId, tenantId))
     const [quotation] = await tx.select().from(quotations).where(scope).for('update')
     if (!quotation) return { code: 404 as const, error: 'Quotation not found' }
-    if (quotation.convertedToInvoiceId) return { invoiceId: quotation.convertedToInvoiceId, existing: true }
+    if (quotation.convertedToInvoiceId) {
+      const [linked] = await tx.select({ id: invoices.id }).from(invoices).where(and(
+        eq(invoices.id, quotation.convertedToInvoiceId), eq(invoices.tenantId, tenantId), eq(invoices.relatedQuotationId, id),
+      ))
+      if (!linked) return { code: 409 as const, error: 'Teklife bağlı fatura doğrulanamadı.' }
+      return { invoiceId: linked.id, existing: true }
+    }
     if (['expired', 'rejected'].includes(quotation.status) || quotation.validUntil < quotation.date) {
       return { code: 409 as const, error: 'Teklif faturaya çevrilemez.' }
     }

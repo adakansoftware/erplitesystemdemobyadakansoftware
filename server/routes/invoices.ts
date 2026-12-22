@@ -17,7 +17,7 @@ import {
   ensureStockAvailable,
   removeInvoiceStock,
 } from '../lib/rules'
-import { created, fail, ok } from '../lib/http'
+import { created, fail, ok, pagination } from '../lib/http'
 import { escapeHtml } from '../lib/html'
 import { sendMail } from '../lib/mailer'
 import { requireRole } from '../middleware/auth'
@@ -49,9 +49,7 @@ invoicesRoutes.get('/', async (c) => {
   if (!tenantId) return fail(c, 403, 'Tenant scope required')
   const status = c.req.query('status')
   const search = c.req.query('search')
-  const page = Math.max(1, Number(c.req.query('page') ?? 1))
-  const limit = Math.min(100, Number(c.req.query('limit') ?? 50))
-  const offset = (page - 1) * limit
+  const { page, limit, offset } = pagination(c)
   const filters: SQL[] = [
     eq(invoices.tenantId, tenantId),
     status ? eq(invoices.status, status) : undefined,

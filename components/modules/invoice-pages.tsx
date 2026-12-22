@@ -4,7 +4,7 @@ import { useAuth } from '@/hooks/use-auth'
 import { useListFilter } from '@/hooks/use-list-filter'
 import { dueWindow, istanbulDate } from '@/lib/data/follow-up'
 import { useInvoices } from '@/hooks/queries/use-invoices'
-import { InvoiceEditor, invoiceError } from './invoice-editor'
+import { DocumentEditor, documentError } from './document-editor'
 import { CrmEditor } from './crm-editor'
 import { ArchiveTest } from './archive-test'
 import { ExcelExport } from './excel-actions'
@@ -136,7 +136,7 @@ export function InvoicesPageClient() {
 }
 
 export function NewInvoicePageClient() {
-  return <InvoiceEditor />
+  return <DocumentEditor kind="invoice" />
 }
 
 export function InvoiceDetailPageClient() {
@@ -172,7 +172,7 @@ export function InvoiceDetailPageClient() {
   const totals = invoiceTotals(currentInvoice.lines)
   const draftEditable = isManager && currentInvoice.status === 'draft'
   if ((editor === 'edit' && draftEditable) || (editor === 'copy' && isManager)) {
-    return <InvoiceEditor key={invoice.id} invoice={invoice} copy={editor === 'copy'} close={() => setEditor(null)} />
+    return <DocumentEditor kind="invoice" key={invoice.id} invoice={invoice} copy={editor === 'copy'} close={() => setEditor(null)} />
   }
 
   async function handleStatusChange(status: typeof currentInvoice.status) {
@@ -185,7 +185,7 @@ export function InvoiceDetailPageClient() {
       setConfirm(null)
       toast.success('Fatura durumu güncellendi.')
     } catch (error) {
-      toast.error(invoiceError(error))
+      toast.error(documentError(error))
     } finally {
       statusRequest.current = false
       setUpdating(false)

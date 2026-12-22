@@ -6,7 +6,7 @@ import { users, refreshTokens } from '../db/schema'
 import { audit } from '../lib/audit'
 import { clientAddress } from '../lib/request'
 import { accountRoles, hashPassword } from '../lib/auth'
-import { created, fail, ok } from '../lib/http'
+import { created, fail, ok, pagination } from '../lib/http'
 import { requireRole } from '../middleware/auth'
 import { validate } from '../middleware/validate'
 
@@ -29,9 +29,7 @@ usersRoutes.use('*', requireRole('admin'))
 
 usersRoutes.get('/', async (c) => {
   const tenantId = c.get('tenantId')
-  const page = Math.max(1, Number(c.req.query('page') ?? 1))
-  const limit = Math.min(100, Number(c.req.query('limit') ?? 50))
-  const offset = (page - 1) * limit
+  const { page, limit, offset } = pagination(c)
 
   const [items, countResult] = await Promise.all([
     db
@@ -46,6 +44,7 @@ usersRoutes.get('/', async (c) => {
       })
       .from(users)
       .where(tenantId ? eq(users.tenantId, tenantId) : undefined)
+      .orderBy(asc(users.id))
       .limit(limit)
       .offset(offset),
     db

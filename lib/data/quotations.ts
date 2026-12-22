@@ -12,13 +12,14 @@ export const quotationStatusMeta: Record<
   { label: string; variant: BadgeVariant }
 > = {
   draft: { label: 'Taslak', variant: 'secondary' },
-  sent: { label: 'Gonderildi', variant: 'info' },
-  accepted: { label: 'Kabul Edildi', variant: 'success' },
+  sent: { label: 'Gönderildi', variant: 'info' },
+  accepted: { label: 'Kabul edildi', variant: 'success' },
   rejected: { label: 'Reddedildi', variant: 'destructive' },
-  expired: { label: 'Suresi Doldu', variant: 'warning' },
+  expired: { label: 'Süresi doldu', variant: 'warning' },
 }
 
 export type QuotationLine = {
+  productId?: string
   product: string
   quantity: number
   unitPrice: number
@@ -27,6 +28,7 @@ export type QuotationLine = {
 
 export type Quotation = {
   id: string
+  currentAccountId?: string
   customer: string
   date: string
   validUntil: string

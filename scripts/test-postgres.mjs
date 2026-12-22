@@ -45,6 +45,10 @@ try {
   run('scripts/check-inventory.ts')
   run('scripts/check-mfa.ts')
   if (process.argv.includes('--browser')) {
+    // The same display name is legitimate for two products with different SKUs.
+    await client`insert into products(id, tenant_id, sku, name)
+      select 'DOC-OTHER', tenant_id, 'INV-OTHER', name from products where sku='INV-001'`
+    run('scripts/browser-erp.ts','documents')
     run('scripts/browser-erp.ts')
     for (const scenario of ['sales', 'crm', 'security']) run('scripts/browser-erp.ts', scenario)
   }

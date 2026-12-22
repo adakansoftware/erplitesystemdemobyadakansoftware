@@ -15,5 +15,6 @@
       "@/*": ["./*"]
     }
   },
-  "include": ["../server/**/*", "../lib/**/*"]
+  "include": ["../server/**/*", "../lib/**/*"],
+  "exclude": ["dist", "**/__tests__/**", "**/*.test.ts", "**/*.spec.ts"]
 }

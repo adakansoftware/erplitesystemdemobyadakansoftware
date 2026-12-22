@@ -12,14 +12,15 @@ export const purchaseStatusMeta: Record<
   { label: string; variant: BadgeVariant }
 > = {
   draft: { label: 'Taslak', variant: 'secondary' },
-  ordered: { label: 'Siparis Gecildi', variant: 'info' },
-  partial: { label: 'Kismi Kabul', variant: 'warning' },
-  received: { label: 'Teslim Alindi', variant: 'success' },
-  cancelled: { label: 'Iptal', variant: 'destructive' },
+  ordered: { label: 'Sipariş verildi', variant: 'info' },
+  partial: { label: 'Kısmi teslim', variant: 'warning' },
+  received: { label: 'Teslim alındı', variant: 'success' },
+  cancelled: { label: 'İptal edildi', variant: 'destructive' },
 }
 
 export type PurchaseOrderLine = {
   id?: string
+  productId?: string
   product: string
   qty: number
   unitPrice: number
@@ -29,6 +30,8 @@ export type PurchaseOrderLine = {
 
 export type PurchaseOrder = {
   id: string
+  currentAccountId?: string
+  warehouseId?: string
   supplier: string
   orderDate: string
   expectedDate: string

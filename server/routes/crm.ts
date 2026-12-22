@@ -4,7 +4,7 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import { z } from 'zod'
 import { db } from '../db/client'
 import { companies, contacts, currentAccounts, deals, invoices, leads, purchaseOrders, quotations, tasks, users } from '../db/schema'
-import { created, fail, ok } from '../lib/http'
+import { created, fail, ok, pagination } from '../lib/http'
 import { insertWithGeneratedId, nextSequenceId } from '../lib/ids'
 import { price } from '../lib/inventory'
 import { requireRole } from '../middleware/auth'
@@ -143,12 +143,7 @@ function crudRoutes(
     const tenantId = c.get('tenantId')
     if (!tenantId) return fail(c, 403, 'Tenant scope required')
     const search = c.req.query('search')?.trim()
-    const page = Number(c.req.query('page') ?? 1)
-    const limit = Math.min(100, Number(c.req.query('limit') ?? 50))
-    const offset = (page - 1) * limit
-    if (![page, limit].every(value => Number.isInteger(value) && value > 0) || offset > 2_147_483_647) {
-      return fail(c, 400, 'Geçersiz sayfa veya kayıt sayısı.')
-    }
+    const { page, limit, offset } = pagination(c)
     const where = and(eq(table.tenantId, tenantId), search ? ilike(searchColumn, `%${search}%`) : undefined)
     const [items, countResult] = await Promise.all([
       db.select().from(table).where(where).orderBy(desc(table.createdAt), table.id).limit(limit).offset(offset),

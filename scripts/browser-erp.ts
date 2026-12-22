@@ -35,6 +35,11 @@ async function main() {
     const page = await context.newPage()
     page.setDefaultTimeout(9000)
     page.on('pageerror', error => console.error(error.message))
+    if (process.argv[2] === 'documents') {
+      // A successful quotation or warehouse refresh must not mask an earlier purchase list failure.
+      await page.route('**/api/purchase-orders?*', route =>
+        route.fulfill({ status: 503, json: { error: 'Beklenmeyen kesinti' } }), { times: 1 })
+    }
     const landing = await page.goto('http://127.0.0.1:' + bound.port + '/login')
     assert.equal(landing?.headers()['x-frame-options'],'DENY')
     assert.equal(landing?.headers()['x-content-type-options'],'nosniff')
@@ -64,7 +69,10 @@ async function main() {
     const code = page.getByLabel('Barkod',{exact:true})
     await code.fill('000123456')
     await code.press('Enter')
-    await page.getByLabel('Miktar',{exact:true}).fill('5')
+    await page.getByLabel('Miktar',{exact:true}).fill('5,0001')
+    await page.getByText('Girişi kaydet',{exact:true}).click()
+    await page.getByRole('alert').filter({hasText:'üç ondalık'}).waitFor()
+    await page.getByLabel('Miktar',{exact:true}).fill('5,00')
     await page.getByText('Girişi kaydet',{exact:true}).click()
     await page.getByRole('dialog').waitFor({state:'hidden'})
     const [row] = await sql`select sum(m.qty) qty from stock_movements m join products p on p.id=m.product_id where p.sku='UI-100'`
@@ -94,6 +102,9 @@ async function main() {
     await page.getByRole('heading',{name:'Ürünler',exact:true}).waitFor()
     assert.equal(await page.getByRole('button',{name:'İçe aktar'}).count(),0)
     assert.equal(await page.locator('a[href="/urunler/yeni"]').count(),0)
+    await nav('Stok')
+    await page.getByRole('heading',{name:'Stok',exact:true}).waitFor()
+    assert.equal(await page.getByRole('button',{name:'Yeni depo'}).count(),0)
     await page.goto(process.env.APP_ORIGIN + '/faturalar/yeni')
     await page.getByText('Bu işlem için yönetici yetkisi gerekiyor.',{exact:true}).waitFor()
     assert.equal(await page.locator('a[href="/faturalar/yeni"]').count(),0)

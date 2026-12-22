@@ -9,11 +9,12 @@ import { BarcodeStock } from './barcode-stock'
 import { operatingReport } from '@/lib/data/financial-report'
 import { ExcelExport } from './excel-actions'
 import Link from 'next/link'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import {
   CalendarDays,
   CircleAlert,
   PackageOpen,
+  Plus,
   ArrowLeftRight,
   ArrowUpRight,
   BarChart3,
@@ -44,6 +45,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from '@/components/ui/dialog'
 import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -77,7 +79,7 @@ import {
   ChartTooltipContent,
   type ChartConfig,
 } from '@/components/ui/chart'
-import { movementMeta } from '@/lib/data/inventory'
+import { movementMeta, type Warehouse } from '@/lib/data/inventory'
 import { getStockStatus, productStatusMeta } from '@/lib/data/products'
 import { invoiceStatusMeta, invoiceTotals } from '@/lib/data/invoices'
 import { quotationStatusMeta, quotationTotals } from '@/lib/data/quotations'
@@ -320,9 +322,109 @@ export function DashboardPageClient() {
   )
 }
 
+function WarehouseUsage({ warehouse }: { warehouse: Warehouse }) {
+  const { quantities, capacity } = warehouse
+  const single = quantities.length === 1 ? quantities[0] : undefined
+  const usage = capacity > 0 && single?.unit ? Math.round(single.quantity * 100 / capacity) : null
+  return <div className="space-y-2">
+    <div className="flex flex-wrap items-center justify-between gap-1 text-sm">
+      <span className="text-muted-foreground">Mevcut stok</span>
+      {usage !== null && <span className="font-medium">%{usage}</span>}
+    </div>
+    {quantities.length ? <div className="flex flex-wrap gap-2 text-sm tabular-nums">
+      {quantities.map(({ unit, quantity }) => (
+        <span className="rounded-md bg-muted px-2 py-1" key={unit}>{formatNumber(quantity)} {unit || 'birimsiz'}</span>
+      ))}
+    </div> : <p className="text-sm">Stok yok</p>}
+    {quantities.length > 1 ? <p className="text-xs text-muted-foreground">Farklı birimler ayrı gösterilir.</p>
+      : !capacity && <p className="text-xs text-muted-foreground">Kapasite belirtilmedi</p>}
+    {usage !== null && <div className="h-2 rounded-full bg-muted">
+      <div className="h-2 rounded-full bg-primary" style={{ width: `${Math.min(100, Math.max(0, usage))}%` }} />
+    </div>}
+  </div>
+}
+
+function NewWarehouseDialog({ warehouses, createWarehouse }: {
+  warehouses: Warehouse[]
+  createWarehouse: (name: string) => Promise<{ id: string }>
+}) {
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState('')
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const pending = useRef(false)
+
+  async function save() {
+    if (pending.current) return
+    const trimmed = name.trim()
+    if (trimmed.length < 2) {
+      setError('Depo adı en az iki karakter olmalı.')
+      return
+    }
+    if (warehouses.some(item => item.name.trim().localeCompare(trimmed, 'tr-TR', { sensitivity: 'accent' }) === 0)) {
+      setError('Bu adda aktif bir depo var. Farklı bir ad girin.')
+      return
+    }
+    pending.current = true
+    setSaving(true)
+    setError('')
+    try {
+      await createWarehouse(trimmed)
+      setOpen(false)
+      toast.success('Depo oluşturuldu.')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Depo oluşturulamadı. Tekrar deneyin.')
+    } finally {
+      pending.current = false
+      setSaving(false)
+    }
+  }
+
+  return <Dialog open={open} onOpenChange={next => {
+    if (pending.current) return
+    if (next) {
+      setName('')
+      setError('')
+    }
+    setOpen(next)
+  }}>
+    <DialogTrigger render={<Button variant="outline" />}>
+      <Plus data-icon="inline-start" />Yeni depo
+    </DialogTrigger>
+    <DialogContent showCloseButton={!saving}>
+      <DialogHeader>
+        <DialogTitle>Yeni depo</DialogTitle>
+        <DialogDescription>Bu depoyu sipariş teslimlerinde ve stok işlemlerinde seçebilirsiniz.</DialogDescription>
+      </DialogHeader>
+      <form className="space-y-4" onSubmit={event => { event.preventDefault(); void save() }}>
+        <Field>
+          <FieldLabel htmlFor="warehouse-name">Depo adı</FieldLabel>
+          <Input id="warehouse-name" autoFocus required maxLength={255} autoComplete="off"
+            placeholder="Örn. Kadıköy şubesi" disabled={saving} value={name}
+            aria-invalid={!!error} aria-describedby={error ? 'warehouse-error' : undefined}
+            onChange={event => { setName(event.target.value); setError('') }} />
+          {error && <p id="warehouse-error" role="alert" className="text-sm text-destructive">{error}</p>}
+        </Field>
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={saving} onClick={() => setOpen(false)}>Vazgeç</Button>
+          <Button type="submit" disabled={saving}>{saving ? 'Kaydediliyor…' : 'Depoyu kaydet'}</Button>
+        </DialogFooter>
+      </form>
+    </DialogContent>
+  </Dialog>
+}
+
+const stockOptions = [
+  ['all', 'Tümü'], ['restock', 'Kritik stok'], ['critical', 'Stok yok'],
+  ['low', 'Düşük stok'], ['healthy', 'Yeterli'],
+] as const
+
 export function StockPageClient() {
   const { isManager } = useAuth()
-  const { addStockMovement, products, stockMovements, warehouses } = useErpCollections()
+  const { addStockMovement, createWarehouse, products, stockMovements, warehouses, hydrated, collectionErrors, refreshInventory } = useErpCollections()
+  const activeWarehouses = warehouses.filter(warehouse => warehouse.status === 'active')
+  const warehouseError = collectionErrors.warehouses
+  const usageError = warehouseError || collectionErrors.stockMovements
   const [query, setQuery] = useState('')
   const [stockTab, setStockTab] = useListFilter('filtre', ['critical', 'low', 'healthy', 'restock'], 'all')
   const { isLoading, isError, refetch } = useProducts()
@@ -339,10 +441,8 @@ export function StockPageClient() {
   })
 
   const normalizedQuery = normalize(query)
-  const totalCapacity = warehouses.reduce((sum, item) => sum + item.capacity, 0)
-  const totalUsed = warehouses.reduce((sum, item) => sum + item.used, 0)
-  const criticalProducts = products.filter((product) => product.stock <= 0)
   const activeProducts = products.filter((product) => product.status === 'active')
+  const criticalProducts = activeProducts.filter(product => product.stock <= 0)
 
   const filteredProducts = useMemo(() => {
     return products.filter((product) => {
@@ -410,20 +510,29 @@ export function StockPageClient() {
         title="Stok"
         description="Depo doluluğu, ürün miktarları ve stok hareketleri."
       >
-        {isManager && (
+        {isManager && hydrated && !warehouseError && (
           <>
-            <Button variant="outline" onClick={() => setTransferOpen(true)}>
+            <NewWarehouseDialog warehouses={activeWarehouses} createWarehouse={createWarehouse} />
+            <Button variant="outline" disabled={activeWarehouses.length < 2} onClick={() => setTransferOpen(true)}>
               <ArrowLeftRight data-icon="inline-start" />
               Depo transferi
             </Button>
-            <BarcodeStock />
+            <BarcodeStock warehouses={activeWarehouses} />
           </>
         )}
       </PageHeader>
 
+      {usageError ? <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">
+        {warehouseError ? 'Depolar yüklenemedi.' : 'Stok hareketleri güncellenemedi. Depo doluluğu gösterilemiyor.'}
+        <Button variant="outline" onClick={() => void refreshInventory()}>Tekrar dene</Button>
+      </div> : !hydrated ? <p role="status">Depolar yükleniyor…</p>
+        : isManager && activeWarehouses.length < 2 && <p className="text-sm text-muted-foreground">
+          {activeWarehouses.length ? 'Transfer için ikinci bir aktif depo gerekli.' : 'Stok ve teslim işlemlerine başlamak için ilk deponuzu ekleyin.'}
+        </p>}
+
       <MetricGrid
         items={[
-          { label: 'Depo sayısı', value: formatNumber(warehouses.length) },
+          { label: 'Aktif depo', value: hydrated && !warehouseError ? formatNumber(activeWarehouses.length) : '—' },
           { label: 'Aktif ürün', value: formatNumber(activeProducts.length) },
           {
             label: 'Stok yok',
@@ -432,10 +541,8 @@ export function StockPageClient() {
             badgeVariant: 'destructive',
           },
           {
-            label: 'Kullanılan alan',
-            value: formatNumber(totalUsed),
-            badge: `${totalCapacity ? Math.round((totalUsed / totalCapacity) * 100) : 0}%`,
-            badgeVariant: 'info',
+            label: 'Stoklu ürün',
+            value: formatNumber(activeProducts.length - criticalProducts.length),
           },
         ]}
       />
@@ -443,28 +550,22 @@ export function StockPageClient() {
       <SectionCard
         title="Stok kartları"
         description="Ürün miktarları ve yeniden sipariş eşikleri"
-        action={
-          <div className="w-full max-w-xs">
-            <SearchInput
-              value={query}
-              onChange={setQuery}
-              placeholder="Ürün, SKU veya marka ara…"
-              inputClassName="h-9 rounded-lg"
-            />
-          </div>
-        }
-        contentClassName="space-y-4"
+        contentClassName="min-w-0"
       >
         <Tabs value={stockTab} onValueChange={setStockTab}>
-          <TabsList className="max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto">
-            <TabsTrigger value="all">Tümü</TabsTrigger>
-            <TabsTrigger value="restock">Kritik stok</TabsTrigger>
-            <TabsTrigger value="critical">Stok Yok</TabsTrigger>
-            <TabsTrigger value="low">Düşük stok</TabsTrigger>
-            <TabsTrigger value="healthy">Yeterli</TabsTrigger>
-          </TabsList>
-          <TabsContent value={stockTab} className="space-y-4">
-            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 pb-1">
+            <SearchInput value={query} onChange={setQuery} placeholder="Ürün, SKU veya marka ara…"
+              ariaLabel="Stokta ara" inputClassName="h-10 sm:h-9" className="min-w-0 sm:max-w-xs" />
+            <select aria-label="Stok durumu" value={stockTab} onChange={event => setStockTab(event.target.value)}
+              className="h-10 w-full rounded-lg border bg-card px-3 text-sm sm:hidden">
+              {stockOptions.map(([value, label]) => <option key={value} value={value}>{value === 'all' ? 'Tüm stok durumları' : label}</option>)}
+            </select>
+            <TabsList className="hidden max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto sm:flex">
+              {stockOptions.map(([value, label]) => <TabsTrigger key={value} value={value}>{label}</TabsTrigger>)}
+            </TabsList>
+          </div>
+          <TabsContent value={stockTab} className="min-w-0 space-y-4">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
               {filteredProducts.slice(0, visible).map((product) => {
                 const stockMeta = getStockStatus(product)
                 const statusMeta = productStatusMeta[product.status]
@@ -473,7 +574,7 @@ export function StockPageClient() {
                   <Link
                     key={product.id}
                     href={`/urunler/${product.id}`}
-                    className="rounded-lg border p-4 transition-colors hover:bg-muted/50"
+                    className="min-w-0 wrap-anywhere rounded-lg border p-4 transition-colors hover:bg-muted/50"
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
@@ -481,12 +582,12 @@ export function StockPageClient() {
                           {product.name}
                         </p>
                         <p className="mt-1 text-xs text-muted-foreground">
-                          {product.sku} - {product.brand}
+                          {[product.sku, product.brand].filter(Boolean).join(' · ')}
                         </p>
                       </div>
                       <Badge variant={stockMeta.variant}>{stockMeta.label}</Badge>
                     </div>
-                    <div className="mt-4 grid gap-2 text-sm md:grid-cols-2">
+                    <div className="mt-4 grid grid-cols-2 gap-2 text-sm">
                       <div className="rounded-lg border p-3">
                         <p className="text-xs text-muted-foreground">Mevcut</p>
                         <p className="mt-1 font-medium">
@@ -518,54 +619,41 @@ export function StockPageClient() {
         </Tabs>
       </SectionCard>
 
-      <div className="grid gap-4 xl:grid-cols-3">
-        {warehouses.map((warehouse) => {
-          const usage = warehouse.capacity ? Math.round((warehouse.used / warehouse.capacity) * 100) : 0
-          return (
+      {!usageError && activeWarehouses.length > 0 && <div className="grid gap-4 xl:grid-cols-3">
+        {activeWarehouses.map((warehouse) => (
             <SectionCard
               key={warehouse.id}
               title={warehouse.name}
               description={warehouse.location}
+              className="min-w-0 wrap-anywhere"
               contentClassName="space-y-3"
             >
-              <div className="flex items-center justify-between text-sm">
+              {warehouse.manager && <div className="flex items-center justify-between gap-2 text-sm">
                 <span className="text-muted-foreground">Sorumlu</span>
                 <span className="font-medium">{warehouse.manager}</span>
-              </div>
+              </div>}
               <div className="flex items-center justify-between text-sm">
-                <span className="text-muted-foreground">Stok Kalemi</span>
-                <span className="font-medium">{warehouse.itemCount}</span>
+                <span className="text-muted-foreground">Stok kalemi</span>
+                <span className="font-medium">{formatNumber(warehouse.itemCount)}</span>
               </div>
-              <div className="space-y-2 rounded-lg border p-3">
-                <div className="flex items-center justify-between text-sm">
-                  <span className="text-muted-foreground">Doluluk</span>
-                  <span className="font-medium">%{usage}</span>
-                </div>
-                <div className="h-2 rounded-full bg-muted">
-                  <div
-                    className="h-2 rounded-full bg-primary"
-                    style={{ width: `${usage}%` }}
-                  />
-                </div>
-              </div>
+              <WarehouseUsage warehouse={warehouse} />
             </SectionCard>
-          )
-        })}
-      </div>
+        ))}
+      </div>}
 
       <SectionCard
-        title="Stok Hareketleri"
-        description="Giris, cikis, transfer ve duzeltme kayitlari"
+        title="Stok hareketleri"
+        description="Giriş, çıkış, transfer ve düzeltme kayıtları"
         contentClassName="space-y-4 px-0"
       >
         <div className="px-6">
           <Tabs value={movementTab} onValueChange={setMovementTab}>
-            <TabsList>
-              <TabsTrigger value="all">Tum Hareketler</TabsTrigger>
-              <TabsTrigger value="in">Giris</TabsTrigger>
-              <TabsTrigger value="out">Cikis</TabsTrigger>
+            <TabsList className="max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto">
+              <TabsTrigger value="all">Tümü</TabsTrigger>
+              <TabsTrigger value="in">Giriş</TabsTrigger>
+              <TabsTrigger value="out">Çıkış</TabsTrigger>
               <TabsTrigger value="transfer">Transfer</TabsTrigger>
-              <TabsTrigger value="adjustment">Duzeltme</TabsTrigger>
+              <TabsTrigger value="adjustment">Düzeltme</TabsTrigger>
             </TabsList>
           </Tabs>
         </div>
@@ -573,7 +661,7 @@ export function StockPageClient() {
           <TableHeader>
             <TableRow>
               <TableHead className="pl-4">Hareket</TableHead>
-              <TableHead>Urun</TableHead>
+              <TableHead>Ürün</TableHead>
               <TableHead>Depo</TableHead>
               <TableHead>Tarih</TableHead>
               <TableHead>Miktar</TableHead>
@@ -620,22 +708,22 @@ export function StockPageClient() {
       <Dialog open={isManager && transferOpen} onOpenChange={(open) => { if (!transferring) setTransferOpen(open) }}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>Depo Transferi</DialogTitle>
+            <DialogTitle>Depo transferi</DialogTitle>
             <DialogDescription>
-              Kaynak depodan hedef depoya stok hareketi olusturun.
+              Ürünü, kaynak depoyu ve hedef depoyu seçin.
             </DialogDescription>
           </DialogHeader>
           <fieldset className="space-y-4" disabled={transferring}>
             <Field>
-              <FieldLabel>Ürün</FieldLabel>
+              <FieldLabel htmlFor="transfer-product">Ürün</FieldLabel>
               <Select
                 value={transferForm.productId}
                 onValueChange={(value) =>
                   setTransferForm((current) => ({ ...current, productId: value ?? '' }))
                 }
               >
-                <SelectTrigger className="w-full">
-                  <SelectValue />
+                <SelectTrigger id="transfer-product" className="w-full">
+                  <SelectValue>{products.find(item => item.id === transferForm.productId)?.name ?? 'Ürün seçin'}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {products.map((product) => (
@@ -648,18 +736,19 @@ export function StockPageClient() {
             </Field>
             <div className="grid gap-4 md:grid-cols-2">
               <Field>
-                <FieldLabel>Kaynak Depo</FieldLabel>
+                <FieldLabel htmlFor="transfer-source">Kaynak depo</FieldLabel>
                 <Select
                   value={transferForm.fromWarehouse}
                   onValueChange={(value) =>
-                    setTransferForm((current) => ({ ...current, fromWarehouse: value ?? '' }))
+                    setTransferForm((current) => ({ ...current, fromWarehouse: value ?? '',
+                      toWarehouse: current.toWarehouse === value ? '' : current.toWarehouse }))
                   }
                 >
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
+                  <SelectTrigger id="transfer-source" className="w-full">
+                    <SelectValue>{activeWarehouses.find(item => item.id === transferForm.fromWarehouse)?.name ?? 'Depo seçin'}</SelectValue>
                   </SelectTrigger>
                   <SelectContent>
-                    {warehouses.map((warehouse) => (
+                    {activeWarehouses.map((warehouse) => (
                       <SelectItem key={warehouse.id} value={warehouse.id}>
                         {warehouse.name}
                       </SelectItem>
@@ -668,18 +757,18 @@ export function StockPageClient() {
                 </Select>
               </Field>
               <Field>
-                <FieldLabel>Hedef Depo</FieldLabel>
+                <FieldLabel htmlFor="transfer-destination">Hedef depo</FieldLabel>
                 <Select
                   value={transferForm.toWarehouse}
                   onValueChange={(value) =>
                     setTransferForm((current) => ({ ...current, toWarehouse: value ?? '' }))
                   }
                 >
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
+                  <SelectTrigger id="transfer-destination" className="w-full">
+                    <SelectValue>{activeWarehouses.find(item => item.id === transferForm.toWarehouse)?.name ?? 'Depo seçin'}</SelectValue>
                   </SelectTrigger>
                   <SelectContent>
-                    {warehouses.map((warehouse) => (
+                    {activeWarehouses.filter(item => item.id !== transferForm.fromWarehouse).map((warehouse) => (
                       <SelectItem key={warehouse.id} value={warehouse.id}>
                         {warehouse.name}
                       </SelectItem>
@@ -689,8 +778,9 @@ export function StockPageClient() {
               </Field>
             </div>
             <Field>
-              <FieldLabel>Miktar</FieldLabel>
+              <FieldLabel htmlFor="transfer-quantity">Miktar</FieldLabel>
               <Input
+                id="transfer-quantity"
                 inputMode="decimal"
                 value={transferForm.qty}
                 onChange={(event) =>
@@ -699,8 +789,9 @@ export function StockPageClient() {
               />
             </Field>
             <Field>
-              <FieldLabel>Not</FieldLabel>
+              <FieldLabel htmlFor="transfer-note">Not</FieldLabel>
               <Input
+                id="transfer-note"
                 value={transferForm.note}
                 onChange={(event) =>
                   setTransferForm((current) => ({ ...current, note: event.target.value }))
@@ -714,15 +805,15 @@ export function StockPageClient() {
               onClick={async () => {
                 if (
                   !transferForm.productId ||
-                  !transferForm.fromWarehouse ||
-                  !transferForm.toWarehouse
+                  !activeWarehouses.some(item => item.id === transferForm.fromWarehouse) ||
+                  !activeWarehouses.some(item => item.id === transferForm.toWarehouse)
                 ) {
-                  toast.error('Transfer alanlarini doldurun')
+                  toast.error('Ürünü ve iki aktif depoyu seçin.')
                   return
                 }
 
                 if (transferForm.fromWarehouse === transferForm.toWarehouse) {
-                  toast.error('Kaynak ve hedef depo farkli olmali')
+                  toast.error('Kaynak ve hedef depo farklı olmalı.')
                   return
                 }
 
@@ -761,7 +852,7 @@ export function StockPageClient() {
                 })
               }}
             >
-              {transferring ? 'Kaydediliyor…' : 'Transferi Kaydet'}
+              {transferring ? 'Kaydediliyor…' : 'Transferi kaydet'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -771,7 +862,7 @@ export function StockPageClient() {
 }
 
 export function ReportsPageClient() {
-  const { deals, invoices, leads, products, quotations, transactions, warehouses, financeAccounts, error } = useErpCollections()
+  const { deals, invoices, leads, products, quotations, transactions, warehouses, financeAccounts, error, collectionErrors } = useErpCollections()
   const [reportTab, setReportTab] = useState('summary')
   const [period, setPeriod] = useState<'month' | 'quarter' | 'year' | 'all'>('quarter')
 
@@ -1182,28 +1273,17 @@ export function ReportsPageClient() {
             </SectionCard>
 
             <SectionCard
-              title="Depo Kapasite Ozetleri"
-              description="Operasyon yogunlugu"
+              title="Depo bazında stok"
+              description="Aktif depolarda ölçü birimine göre miktarlar"
               contentClassName="space-y-3"
             >
-              {warehouses.map((warehouse) => {
-                const usage = Math.round((warehouse.used / warehouse.capacity) * 100)
-
-                return (
-                  <div key={warehouse.id} className="rounded-lg border p-3">
-                    <div className="flex items-center justify-between text-sm">
-                      <span className="font-medium">{warehouse.name}</span>
-                      <span className="text-muted-foreground">%{usage}</span>
-                    </div>
-                    <div className="mt-3 h-2 rounded-full bg-muted">
-                      <div
-                        className="h-2 rounded-full bg-primary"
-                        style={{ width: `${usage}%` }}
-                      />
-                    </div>
-                  </div>
-                )
-              })}
+              {collectionErrors.warehouses || collectionErrors.stockMovements
+                ? <p>Depo doluluğu hesaplanamadı.</p> : warehouses.filter(item => item.status === 'active').map(warehouse => (
+                <div key={warehouse.id} className="space-y-2 rounded-lg border p-3 text-sm">
+                  <span className="wrap-anywhere font-medium">{warehouse.name}</span>
+                  <WarehouseUsage warehouse={warehouse} />
+                </div>
+              ))}
             </SectionCard>
 
             <SectionCard

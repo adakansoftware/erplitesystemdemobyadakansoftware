@@ -84,7 +84,7 @@ beforeEach(() => {
 })
 
 const order = { id: 'SPA-001', tenantId: 'ten-1', warehouseId: 'WH-01', status: 'ordered' }
-const line = { id: 'PL-1', purchaseOrderId: order.id, productId: 'PRD-001', quantity: '10', receivedQty: '0' }
+const line = { id: 'PL-1', purchaseOrderId: order.id, productId: 'PRD-001', unitPrice: '6.80', quantity: '10', receivedQty: '0' }
 const headers = { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' }
 
 function lockOrder(status?: string) {
@@ -113,7 +113,10 @@ describe('POST /api/purchase-orders/:id/receive', () => {
     expect(lock).toHaveBeenCalledWith('update')
     expect(transactionMock).toHaveBeenCalledTimes(1)
     expect(transactionMock).toHaveBeenCalledBefore(lock)
-    expect(createStockInMock).toHaveBeenCalledWith('SPA-001', 'usr-1', dbMock)
+    expect(createStockInMock).toHaveBeenCalledWith(
+      { id: order.id, warehouseId: 'WH-01', tenantId: 'ten-1' },
+      [{ productId: line.productId, unitPrice: '6.80', receivedQty: 10 }], 'usr-1', dbMock,
+    )
     expect(emitMock).toHaveBeenCalledTimes(1)
   })
 
@@ -121,6 +124,15 @@ describe('POST /api/purchase-orders/:id/receive', () => {
     lockOrder()
     expect((await receive([])).status).toBe(404)
     expect(updateMock).not.toHaveBeenCalled()
+  })
+
+  it('adds only the change in a cumulative delivery, rounded to stock units', async () => {
+    lockOrder('partial')
+    selectRows([{ ...line, receivedQty: '0.1' }])
+    expect((await receive([{lineId:line.id,receivedQty:0.3}])).status).toBe(200)
+    expect(createStockInMock.mock.calls[0][1]).toEqual([
+      { productId:line.productId, unitPrice:'6.80', receivedQty:0.2 },
+    ])
   })
 
   it('preserves omitted lines and makes retrying a cumulative receipt idempotent', async () => {
@@ -186,7 +198,10 @@ describe('Purchase order creation and status changes', () => {
     expect(values).toHaveBeenNthCalledWith(2, [expect.objectContaining({
       purchaseOrderId: data.id, receivedQty: '3.5',
     })])
-    expect(createStockInMock).toHaveBeenCalledWith(data.id, 'usr-1', dbMock)
+    expect(createStockInMock).toHaveBeenCalledWith(
+      expect.objectContaining({id:data.id,tenantId:'ten-1'}),
+      [expect.objectContaining({productId:line.productId,receivedQty:3.5})], 'usr-1', dbMock,
+    )
   })
 
   it('rejects inconsistent status and quantity before inserting the order', async () => {
@@ -197,7 +212,15 @@ describe('Purchase order creation and status changes', () => {
     expect(insertMock).not.toHaveBeenCalled()
   })
 
-  it.each([['ordered', 'received'], ['partial', 'cancelled'], ['received', 'draft']])(
+  it('rejects delivery dates before the order date', async () => {
+    const response = await appModule.app.request('/api/purchase-orders', {
+      method:'POST', headers, body:JSON.stringify({ ...input, expectedDate:'2026-12-12' }),
+    })
+    expect(response.status).toBe(422)
+    expect(insertMock).not.toHaveBeenCalled()
+  })
+
+  it.each([['ordered', 'received'], ['partial', 'cancelled'], ['received', 'draft'], ['cancelled', 'ordered']])(
     'does not allow direct status overrides from %s to %s', async (from, status) => {
       lockOrder(from)
       const response = await appModule.app.request('/api/purchase-orders/SPA-001/status', {

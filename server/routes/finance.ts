@@ -8,7 +8,7 @@ import { audit } from '../lib/audit'
 import { clientAddress } from '../lib/request'
 import { cached, invalidate, tenantCacheKey, tenantCachePattern } from '../lib/cache'
 import { insertWithGeneratedId, nextSequenceId, nextTransactionId } from '../lib/ids'
-import { created, fail, ok } from '../lib/http'
+import { created, fail, ok, pagination } from '../lib/http'
 import { price } from '../lib/inventory'
 import { requireRole } from '../middleware/auth'
 import { validate } from '../middleware/validate'
@@ -89,12 +89,7 @@ financeRoutes.get('/transactions', async (c) => {
   const tenantId = c.get('tenantId')
   const accountId = c.req.query('accountId')
   const type = c.req.query('type')
-  const page = Number(c.req.query('page') ?? 1)
-  const limit = Math.min(100, Number(c.req.query('limit') ?? 50))
-  const offset = (page - 1) * limit
-  if (![page, limit].every(value => Number.isInteger(value) && value > 0) || offset > 2_147_483_647) {
-    return fail(c, 400, 'Geçersiz sayfa veya kayıt sayısı.')
-  }
+  const { page, limit, offset } = pagination(c)
   const filters: SQL[] = [
     tenantId ? eq(transactions.tenantId, tenantId) : undefined,
     accountId ? eq(transactions.financeAccountId, accountId) : undefined,

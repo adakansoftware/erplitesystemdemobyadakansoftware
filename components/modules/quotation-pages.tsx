@@ -1,394 +1,139 @@
 'use client'
 
 import Link from 'next/link'
-import { useAuth } from '@/hooks/use-auth'
 import { useParams, useRouter } from 'next/navigation'
-import { useEffect, useMemo, useState } from 'react'
+import { useRef, useState } from 'react'
+import { ArrowLeft, Pencil, Plus, Printer } from 'lucide-react'
 import { toast } from 'sonner'
-import { Pencil, Plus, Trash2 } from 'lucide-react'
+import { MetricGrid, SectionCard } from '@/components/shared/module-primitives'
 import { PageHeader } from '@/components/shared/page-header'
-import {
-  DetailList,
-  MetricGrid,
-  SectionCard,
-} from '@/components/shared/module-primitives'
+import { SearchInput } from '@/components/shared/search-input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import { Textarea } from '@/components/ui/textarea'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useAppSettings } from '@/hooks/use-app-settings'
+import { useAuth } from '@/hooks/use-auth'
 import { useErpCollections } from '@/hooks/use-erp-store'
-import {
-  lineTotal,
-  quotationStatusMeta,
-  quotationTotals,
-} from '@/lib/data/quotations'
+import { lineTotal, quotationStatusMeta, quotationTotals, type QuotationStatus } from '@/lib/data/quotations'
 import { formatCurrency, formatDate, formatNumber } from '@/lib/ui-meta'
+import { DocumentEditor } from './document-editor'
+import { ExcelExport } from './excel-actions'
+import { searchText } from './product-filter'
 
-function validQuotationDates({ date, validUntil }: { date: string; validUntil: string }) {
-  if (!date || !validUntil) {
-    toast.error('Teklif ve geçerlilik tarihlerini girin.')
-    return false
-  }
-  if (validUntil < date) {
-    toast.error('Geçerlilik tarihi teklif tarihinden önce olamaz.')
-    return false
-  }
-  return true
+function QuotationLoadError({ retry }: { retry: () => Promise<unknown> }) {
+  return (
+    <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">
+      Teklifler güncellenemedi.
+      <Button variant="outline" onClick={() => void retry()}>Tekrar dene</Button>
+    </div>
+  )
 }
 
 export function QuotationsPageClient() {
-  const { quotations } = useErpCollections()
-  const acceptedCount = quotations.filter((item) => item.status === 'accepted').length
-  const pipelineTotal = quotations.reduce(
-    (sum, item) => sum + quotationTotals(item.lines).total,
-    0,
-  )
+  const { quotations, hydrated, collectionErrors, refreshQuotations } = useErpCollections()
+  const [query, setQuery] = useState('')
+  const [status, setStatus] = useState('')
+  const failed = collectionErrors.quotations
+
+  if (!hydrated) return <p role="status">Teklifler yükleniyor…</p>
+  if (failed && !quotations.length) return <QuotationLoadError retry={refreshQuotations} />
+
+  const terms = searchText(query).split(/\s+/).filter(Boolean)
+  const rows = quotations.map(item => ({ item, totals: quotationTotals(item.lines) }))
+  const matches = rows.filter(({ item }) => {
+    if (status && item.status !== status) return false
+    if (!terms.length) return true
+    const text = searchText([
+      item.id, item.customer, item.currentAccountId, item.relatedInvoice,
+      ...item.lines.flatMap(line => [line.product, line.productId]),
+    ].join(' '))
+    return terms.every(term => text.includes(term))
+  }).sort((a, b) => b.item.date.localeCompare(a.item.date) || b.item.id.localeCompare(a.item.id))
 
   return (
     <>
-      <PageHeader
-        title="Teklifler"
-        description="Musterilere giden tekliflerin durumu ve toplam tutarlari."
-      >
-        <Button render={<Link href="/teklifler/yeni">Yeni Teklif</Link>}>
-          <Plus data-icon="inline-start" />
-        </Button>
+      <PageHeader title="Teklifler">
+        <ExcelExport name="teklifler" sheets={() => [{
+          title: 'Teklifler',
+          headers: ['Teklif', 'Müşteri', 'Cari kodu', 'Tarih', 'Geçerlilik', 'Durum', 'Ara toplam', 'KDV (₺)', 'Toplam', 'Fatura'],
+          rows: matches.map(({ item, totals }) => [
+            item.id, item.customer, item.currentAccountId ?? '', item.date, item.validUntil,
+            quotationStatusMeta[item.status].label, totals.subtotal, totals.tax, totals.total, item.relatedInvoice ?? '',
+          ]),
+        }]} />
+        <Button size="lg" render={<Link href="/teklifler/yeni"><Plus />Yeni teklif</Link>} />
       </PageHeader>
-
-      <MetricGrid
-        items={[
-          { label: 'Toplam Teklif', value: formatNumber(quotations.length) },
-          {
-            label: 'Kabul Edilen',
-            value: formatNumber(acceptedCount),
-            badge: 'Kazanilan',
-            badgeVariant: 'success',
-          },
-          {
-            label: 'Bekleyen',
-            value: formatNumber(
-              quotations.filter((item) => ['sent', 'draft'].includes(item.status))
-                .length,
-            ),
-            badge: 'Aksiyon',
-            badgeVariant: 'warning',
-          },
-          { label: 'Teklif Hacmi', value: formatCurrency(pipelineTotal) },
-        ]}
-      />
-
-      <SectionCard
-        title="Teklif Listesi"
-        description="Musterilere giden tekliflerin durum ve toplam tutar takibi"
-        contentClassName="px-0"
-      >
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="pl-6">Teklif</TableHead>
-              <TableHead>Musteri</TableHead>
-              <TableHead>Tarih</TableHead>
-              <TableHead>Gecerlilik</TableHead>
-              <TableHead className="text-right">Toplam</TableHead>
-              <TableHead>Durum</TableHead>
-              <TableHead className="pr-6 text-right">Detay</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {quotations.map((quotation) => {
-              const meta = quotationStatusMeta[quotation.status]
-              const totals = quotationTotals(quotation.lines)
-
-              return (
-                <TableRow key={quotation.id}>
-                  <TableCell className="pl-6 font-medium">
-                    {quotation.id}
-                  </TableCell>
-                  <TableCell>{quotation.customer}</TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {formatDate(quotation.date)}
-                  </TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {formatDate(quotation.validUntil)}
-                  </TableCell>
-                  <TableCell className="text-right font-medium">
-                    {formatCurrency(totals.total)}
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant={meta.variant}>{meta.label}</Badge>
-                  </TableCell>
-                  <TableCell className="pr-6 text-right">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      render={<Link href={`/teklifler/${quotation.id}`}>Incele</Link>}
-                    />
-                  </TableCell>
-                </TableRow>
-              )
-            })}
-          </TableBody>
-        </Table>
-      </SectionCard>
+      {failed && <QuotationLoadError retry={refreshQuotations} />}
+      <MetricGrid items={[
+        { label: 'Tüm teklifler', value: formatNumber(rows.length) },
+        { label: 'Kabul edilen', value: formatNumber(quotations.filter(item => item.status === 'accepted').length) },
+        { label: 'Bekleyen', value: formatNumber(quotations.filter(item => ['sent', 'draft'].includes(item.status)).length) },
+        { label: 'Teklif toplamı', value: formatCurrency(rows.reduce((sum, row) => sum + row.totals.total, 0)) },
+      ]} />
+      <section className="overflow-hidden rounded-xl border bg-card" aria-label="Teklif listesi">
+        <div className="flex flex-wrap items-center gap-3 p-4">
+          <SearchInput ariaLabel="Teklif ara" placeholder="Teklif no, müşteri veya ürün ara"
+            value={query} onChange={setQuery} className="min-w-48 flex-1 sm:max-w-sm" inputClassName="h-9" />
+          <select aria-label="Teklif durumu" className="h-9 rounded-lg border bg-card px-2 text-sm"
+            value={status} onChange={event => setStatus(event.target.value)}>
+            <option value="">Tüm durumlar</option>
+            {Object.entries(quotationStatusMeta).map(([value, meta]) => (
+              <option key={value} value={value}>{meta.label}</option>
+            ))}
+          </select>
+          {(query || status) && <Button variant="ghost" onClick={() => { setQuery(''); setStatus('') }}>Temizle</Button>}
+          <span role="status" className="ml-auto text-xs text-muted-foreground">
+            {matches.length} kayıt{(query || status) && ' · ' + formatCurrency(matches.reduce((sum, row) => sum + row.totals.total, 0))}
+          </span>
+        </div>
+        {matches.length ? (
+          <Table>
+            <TableHeader className="bg-muted/60">
+              <TableRow>
+                <TableHead className="pl-4">Müşteri</TableHead>
+                <TableHead className="hidden lg:table-cell">Teklif tarihi</TableHead>
+                <TableHead className="hidden sm:table-cell">Geçerlilik</TableHead>
+                <TableHead>Durum</TableHead>
+                <TableHead className="pr-4 text-right">Toplam</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {matches.map(({ item, totals }) => {
+                const meta = quotationStatusMeta[item.status]
+                return (
+                  <TableRow key={item.id}>
+                    <TableCell className="max-w-[35vw] whitespace-normal py-3 pl-4">
+                      <p className="truncate font-medium">{item.customer}</p>
+                      <Link href={'/teklifler/' + item.id} className="inline-block break-words text-xs text-primary hover:underline">
+                        {item.id}
+                      </Link>
+                      <p className="text-xs text-muted-foreground sm:hidden">{formatDate(item.validUntil)} tarihine kadar</p>
+                    </TableCell>
+                    <TableCell className="hidden text-muted-foreground lg:table-cell">{formatDate(item.date)}</TableCell>
+                    <TableCell className="hidden sm:table-cell">{formatDate(item.validUntil)}</TableCell>
+                    <TableCell>
+                      <Badge variant={meta.variant}>{meta.label}</Badge>
+                      {item.relatedInvoice && <Link className="mt-1 block text-xs text-primary hover:underline"
+                        href={'/faturalar/' + item.relatedInvoice}>{item.relatedInvoice}</Link>}
+                    </TableCell>
+                    <TableCell className="pr-4 text-right font-medium tabular-nums">{formatCurrency(totals.total)}</TableCell>
+                  </TableRow>
+                )
+              })}
+            </TableBody>
+          </Table>
+        ) : (
+          <p className="p-8 text-center text-sm text-muted-foreground">
+            {quotations.length ? 'Filtreye uygun teklif yok.' : 'Henüz teklif yok.'}
+          </p>
+        )}
+      </section>
     </>
   )
 }
 
 export function NewQuotationPageClient() {
-  const router = useRouter()
-  const { createQuotation } = useErpCollections()
-  const [form, setForm] = useState({
-    customer: 'Yildiz Insaat Ltd. Sti.',
-    date: '2024-04-19',
-    validUntil: '2024-05-03',
-    owner: 'Selin Kaya',
-    note:
-      'Santiye teslimat dahildir. Odeme 30 gun vadeli olacak sekilde planlandi.',
-  })
-  const [lines, setLines] = useState([
-    {
-      product: 'Bosch GSR 12V-15 Akulu Vidalama',
-      quantity: '6',
-      unitPrice: '3290',
-      taxRate: '20',
-    },
-    {
-      product: 'Is Guvenligi Baret Beyaz',
-      quantity: '20',
-      unitPrice: '135',
-      taxRate: '20',
-    },
-  ])
-
-  const totals = useMemo(() => {
-    return quotationTotals(
-      lines
-        .filter((line) => line.product.trim())
-        .map((line) => ({
-          product: line.product,
-          quantity: Number(line.quantity || 0),
-          unitPrice: Number(line.unitPrice || 0),
-          taxRate: Number(line.taxRate || 0),
-        })),
-    )
-  }, [lines])
-
-  function updateField<K extends keyof typeof form>(key: K, value: string) {
-    setForm((current) => ({ ...current, [key]: value }))
-  }
-
-  function updateLine(
-    index: number,
-    key: keyof (typeof lines)[number],
-    value: string,
-  ) {
-    setLines((current) =>
-      current.map((line, lineIndex) =>
-        lineIndex === index ? { ...line, [key]: value } : line,
-      ),
-    )
-  }
-
-  function addLine() {
-    setLines((current) => [
-      ...current,
-      { product: '', quantity: '1', unitPrice: '0', taxRate: '20' },
-    ])
-  }
-
-  function removeLine(index: number) {
-    setLines((current) => current.filter((_, lineIndex) => lineIndex !== index))
-  }
-
-  async function handleSave() {
-    if (!validQuotationDates(form)) return
-    const payloadLines = lines
-      .filter((line) => line.product.trim())
-      .map((line) => ({
-        product: line.product,
-        quantity: Number(line.quantity || 0),
-        unitPrice: Number(line.unitPrice || 0),
-        taxRate: Number(line.taxRate || 0),
-      }))
-
-    if (!payloadLines.length) {
-      toast.error('En az bir teklif kalemi girin')
-      return
-    }
-
-    try {
-      const nextQuotation = await createQuotation({
-        customer: form.customer,
-        date: form.date,
-        validUntil: form.validUntil,
-        note: `${form.note}\nSorumlu: ${form.owner}`.trim(),
-        status: 'draft',
-        lines: payloadLines,
-      })
-      if (!nextQuotation) throw new Error('Teklif oluşturulamadı.')
-      toast.success('Teklif oluşturuldu.')
-      router.push(`/teklifler/${nextQuotation.id}`)
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Teklif oluşturulamadı.')
-    }
-  }
-
-  return (
-    <>
-      <PageHeader
-        title="Yeni Teklif"
-        description="Musteri teklifi icin kullanilan teklif olusturma ekrani."
-      >
-        <Button variant="outline" render={<Link href="/teklifler">Vazgec</Link>} />
-        <Button onClick={() => void handleSave()}>Teklifi Kaydet</Button>
-      </PageHeader>
-
-      <div className="grid gap-4 xl:grid-cols-3">
-        <SectionCard
-          title="Teklif Bilgileri"
-          description="Baslik ve musteri alanlari"
-          contentClassName="space-y-4"
-        >
-          <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="quotation-customer">Musteri</FieldLabel>
-              <Input
-                id="quotation-customer"
-                value={form.customer}
-                onChange={(event) => updateField('customer', event.target.value)}
-              />
-            </Field>
-            <div className="grid gap-4 md:grid-cols-2">
-              <Field>
-                <FieldLabel htmlFor="quotation-date">Teklif Tarihi</FieldLabel>
-                <Input
-                  id="quotation-date"
-                  type="date"
-                  value={form.date}
-                  onChange={(event) => updateField('date', event.target.value)}
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="quotation-valid">Gecerlilik</FieldLabel>
-                <Input
-                  id="quotation-valid"
-                  type="date"
-                  min={form.date}
-                  value={form.validUntil}
-                  onChange={(event) =>
-                    updateField('validUntil', event.target.value)
-                  }
-                />
-              </Field>
-            </div>
-            <Field>
-              <FieldLabel htmlFor="quotation-owner">Sorumlu</FieldLabel>
-              <Input
-                id="quotation-owner"
-                value={form.owner}
-                onChange={(event) => updateField('owner', event.target.value)}
-              />
-            </Field>
-          </FieldGroup>
-        </SectionCard>
-
-        <SectionCard
-          title="Kalemler"
-          description="Teklife eklenecek urun ve hizmet satirlari"
-          contentClassName="space-y-4"
-        >
-          {lines.map((line, index) => (
-            <div key={`quotation-line-${index}`} className="space-y-3 rounded-lg border p-4">
-              <Input
-                value={line.product}
-                onChange={(event) =>
-                  updateLine(index, 'product', event.target.value)
-                }
-              />
-              <div className="grid gap-3 md:grid-cols-3">
-                <Input
-                  value={line.quantity}
-                  onChange={(event) =>
-                    updateLine(index, 'quantity', event.target.value)
-                  }
-                />
-                <Input
-                  value={line.unitPrice}
-                  onChange={(event) =>
-                    updateLine(index, 'unitPrice', event.target.value)
-                  }
-                />
-                <Input
-                  value={line.taxRate}
-                  onChange={(event) =>
-                    updateLine(index, 'taxRate', event.target.value)
-                  }
-                />
-              </div>
-              <div className="flex justify-end">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => removeLine(index)}
-                  disabled={lines.length === 1}
-                >
-                  <Trash2 className="h-4 w-4" />
-                </Button>
-              </div>
-            </div>
-          ))}
-          <Button type="button" variant="outline" onClick={addLine}>
-            <Plus data-icon="inline-start" />
-            Satir Ekle
-          </Button>
-        </SectionCard>
-
-        <SectionCard
-          title="Notlar"
-          description="Teslimat ve odeme notlari"
-          contentClassName="space-y-4"
-        >
-          <Field>
-            <FieldLabel htmlFor="quotation-note">Teklif Notu</FieldLabel>
-            <Textarea
-              id="quotation-note"
-              value={form.note}
-              onChange={(event) => updateField('note', event.target.value)}
-            />
-          </Field>
-          <div className="rounded-lg border p-4 text-sm">
-            <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">Ara Toplam</span>
-              <span className="font-medium">
-                {formatCurrency(totals.subtotal)}
-              </span>
-            </div>
-            <div className="mt-2 flex items-center justify-between">
-              <span className="text-muted-foreground">KDV</span>
-              <span className="font-medium">{formatCurrency(totals.tax)}</span>
-            </div>
-            <div className="mt-4 flex items-center justify-between border-t pt-4">
-              <span className="font-medium">Genel Toplam</span>
-              <span className="text-base font-semibold">
-                {formatCurrency(totals.total)}
-              </span>
-            </div>
-          </div>
-        </SectionCard>
-      </div>
-    </>
-  )
+  return <DocumentEditor kind="quotation" />
 }
 
 export function QuotationDetailPageClient() {
@@ -397,159 +142,56 @@ export function QuotationDetailPageClient() {
   const router = useRouter()
   const { settings } = useAppSettings()
   const {
-    convertQuotationToInvoice,
-    getQuotationById,
-    hydrated,
-    updateQuotation,
-    updateQuotationStatus,
+    convertQuotationToInvoice, getQuotationById, updateQuotationStatus, refreshQuotations,
+    hydrated, collectionErrors, getProductById, getCurrentAccountById,
   } = useErpCollections()
-  const quotation = getQuotationById(params.id)
+  const currentQuotation = getQuotationById(params.id)
   const [isEditing, setIsEditing] = useState(false)
-  const [converting, setConverting] = useState(false)
-  const [form, setForm] = useState({
-    customer: '',
-    date: '',
-    validUntil: '',
-    note: '',
-  })
-  const [lines, setLines] = useState<
-    Array<{ product: string; quantity: string; unitPrice: string; taxRate: string }>
-  >([{ product: '', quantity: '1', unitPrice: '0', taxRate: '20' }])
+  const [pending, setPending] = useState(false)
+  const busy = useRef(false)
 
-  useEffect(() => {
-    if (!quotation) {
-      return
-    }
-
-    setForm({
-      customer: quotation.customer,
-      date: quotation.date,
-      validUntil: quotation.validUntil,
-      note: quotation.note,
-    })
-    setLines(
-      quotation.lines.length
-        ? quotation.lines.map((line) => ({
-            product: line.product,
-            quantity: String(line.quantity),
-            unitPrice: String(line.unitPrice),
-            taxRate: String(line.taxRate),
-          }))
-        : [{ product: '', quantity: '1', unitPrice: '0', taxRate: '20' }],
-    )
-  }, [quotation])
-
-  if (hydrated && !quotation) {
+  if (!hydrated && !currentQuotation) return <p role="status">Teklif yükleniyor…</p>
+  if (collectionErrors.quotations) return <QuotationLoadError retry={refreshQuotations} />
+  if (!currentQuotation) {
     return (
-      <SectionCard
-        title="Teklif Bulunamadi"
-        description="Istenen teklif mevcut kayitlarda yer almiyor."
-      >
-        <Button render={<Link href="/teklifler">Teklif listesine don</Link>} />
+      <SectionCard title="Teklif bulunamadı">
+        <Button render={<Link href="/teklifler">Teklif listesine dön</Link>} />
       </SectionCard>
     )
   }
 
-  if (!quotation) {
-    return null
+  const { id, customer, currentAccountId, status, lines, relatedInvoice } = currentQuotation
+  const meta = quotationStatusMeta[status]
+  const totals = quotationTotals(lines)
+  const draft = status === 'draft' && !relatedInvoice
+  const sent = status === 'sent' && !relatedInvoice
+  const canConvert = isManager && !relatedInvoice && ['draft', 'sent', 'accepted'].includes(status)
+  const email = currentAccountId && getCurrentAccountById(currentAccountId)?.email
+
+  if (isEditing && draft) {
+    return <DocumentEditor key={id} kind="quotation" quotation={currentQuotation} close={() => setIsEditing(false)} />
   }
 
-  const currentQuotation = quotation
-  const meta = quotationStatusMeta[currentQuotation.status]
-  const totals = quotationTotals(currentQuotation.lines)
-  const draftEditable = currentQuotation.status === 'draft'
-  const canConvert = isManager && !currentQuotation.relatedInvoice &&
-    ['draft', 'sent', 'accepted'].includes(currentQuotation.status)
-  const editTotals = quotationTotals(
-    lines
-      .filter((line) => line.product.trim())
-      .map((line) => ({
-        product: line.product,
-        quantity: Number(line.quantity || 0),
-        unitPrice: Number(line.unitPrice || 0),
-        taxRate: Number(line.taxRate || 0),
-      })),
-  )
-
-  async function handleConvert() {
-    if (!canConvert || converting) return
-    setConverting(true)
+  async function apply(action: QuotationStatus | 'convert') {
+    if (busy.current) return
+    busy.current = true
+    setPending(true)
     try {
-      const nextInvoice = await convertQuotationToInvoice(currentQuotation.id)
-      if (!nextInvoice) throw new Error('Teklif faturaya dönüştürülemedi.')
-      toast.success('Teklif faturaya dönüştürüldü.')
-      router.push(`/faturalar/${nextInvoice.id}`)
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Teklif faturaya dönüştürülemedi.')
+      if (action === 'convert') {
+        const invoice = await convertQuotationToInvoice(id)
+        if (!invoice?.id) throw new Error('Fatura bilgisi alınamadı. Teklifi yenileyin.')
+        toast.success('Teklif faturaya dönüştürüldü.')
+        router.push('/faturalar/' + invoice.id)
+      } else {
+        const updated = await updateQuotationStatus(id, action)
+        if (updated?.id !== id) throw new Error('Teklif durumu doğrulanamadı. Teklifi yenileyin.')
+        toast.success('Teklif durumu güncellendi.')
+      }
+    } catch (reason) {
+      toast.error(reason instanceof Error ? reason.message : 'Teklif işlemi tamamlanamadı.')
     } finally {
-      setConverting(false)
-    }
-  }
-
-  async function handleStatusChange(status: typeof currentQuotation.status) {
-    try {
-      const updated = await updateQuotationStatus(currentQuotation.id, status)
-      if (!updated) throw new Error('Teklif durumu güncellenemedi.')
-      toast.success('Teklif durumu güncellendi.')
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Teklif durumu güncellenemedi.')
-    }
-  }
-
-  function updateField<K extends keyof typeof form>(key: K, value: string) {
-    setForm((current) => ({ ...current, [key]: value }))
-  }
-
-  function updateLine(
-    index: number,
-    key: keyof (typeof lines)[number],
-    value: string,
-  ) {
-    setLines((current) =>
-      current.map((line, lineIndex) =>
-        lineIndex === index ? { ...line, [key]: value } : line,
-      ),
-    )
-  }
-
-  function addLine() {
-    setLines((current) => [
-      ...current,
-      { product: '', quantity: '1', unitPrice: '0', taxRate: '20' },
-    ])
-  }
-
-  function removeLine(index: number) {
-    setLines((current) => current.filter((_, lineIndex) => lineIndex !== index))
-  }
-
-  async function handleSave() {
-    if (!validQuotationDates(form)) return
-    const payloadLines = lines
-      .filter((line) => line.product.trim())
-      .map((line) => ({
-        product: line.product,
-        quantity: Number(line.quantity || 0),
-        unitPrice: Number(line.unitPrice || 0),
-        taxRate: Number(line.taxRate || 0),
-      }))
-
-    if (!payloadLines.length) {
-      toast.error('En az bir teklif kalemi girin')
-      return
-    }
-
-    try {
-      const updated = await updateQuotation(currentQuotation.id, {
-        ...form,
-        status: 'draft',
-        lines: payloadLines,
-      })
-      if (!updated) throw new Error('Teklif güncellenemedi.')
-      toast.success('Teklif güncellendi.')
-      setIsEditing(false)
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Teklif güncellenemedi.')
+      busy.current = false
+      setPending(false)
     }
   }
 
@@ -559,272 +201,92 @@ export function QuotationDetailPageClient() {
         <div className="flex items-start justify-between gap-6">
           <div>
             <p className="text-lg font-semibold">{settings.companyName}</p>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {settings.companyAddress}
-            </p>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {settings.taxOffice} / {settings.taxNumber}
-            </p>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {settings.phone} - {settings.email}
-            </p>
+            <p className="mt-1 text-sm">{settings.companyAddress}</p>
+            <p className="mt-1 text-sm">{[settings.taxOffice, settings.taxNumber].filter(Boolean).join(' / ')}</p>
+            <p className="mt-1 text-sm">{[settings.phone, settings.email].filter(Boolean).join(' · ')}</p>
           </div>
-          <div className="text-right">
-            <p className="text-lg font-semibold">{currentQuotation.id}</p>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Musteri: {currentQuotation.customer}
-            </p>
-          </div>
+          <p className="text-right text-lg font-semibold">Teklif · {id}</p>
         </div>
       </div>
-      <PageHeader
-        title={currentQuotation.id}
-        description={`${currentQuotation.customer} icin hazirlanan teklifin detay gorunumu.`}
-      >
-        <Button variant="outline" render={<Link href="/teklifler">Listeye Don</Link>} />
-        {draftEditable ? (
-          <Button variant="outline" onClick={() => setIsEditing((current) => !current)}>
-            <Pencil data-icon="inline-start" />
-            {isEditing ? 'Duzenlemeyi Kapat' : 'Duzenle'}
-          </Button>
-        ) : null}
-        {currentQuotation.status === 'draft' ? (
-          <Button
-            variant="outline"
-            onClick={() => void handleStatusChange('sent')}
-          >
-            Musteriye Gonder
-          </Button>
-        ) : null}
-        {currentQuotation.status === 'sent' ? (
-          <Button
-            variant="outline"
-            onClick={() => void handleStatusChange('accepted')}
-          >
-            Kabul Edildi
-          </Button>
-        ) : null}
-        {currentQuotation.status === 'sent' ? (
-          <Button
-            variant="outline"
-            onClick={() => void handleStatusChange('rejected')}
-          >
-            Reddedildi
-          </Button>
-        ) : null}
-        {(currentQuotation.status === 'draft' || currentQuotation.status === 'sent') ? (
-          <Button
-            variant="outline"
-            onClick={() => void handleStatusChange('expired')}
-          >
-            Suresi Doldu
-          </Button>
-        ) : null}
-        <Button variant="outline" onClick={() => window.print()}>
-          Yazdir / PDF
-        </Button>
-        {canConvert && !isEditing ? (
-          <Button disabled={converting} onClick={() => void handleConvert()}>Faturaya Cevir</Button>
-        ) : null}
-        <Button render={<Link href="/teklifler/yeni">Yeni Teklif</Link>} />
+      <Link href="/teklifler" className="flex w-fit items-center gap-2 text-sm text-muted-foreground hover:text-primary print:hidden">
+        <ArrowLeft className="size-4" /> Teklifler
+      </Link>
+      <PageHeader title={id} className="print:hidden">
+        {draft && <Button variant="outline" disabled={pending} onClick={() => setIsEditing(true)}><Pencil />Düzenle</Button>}
+        <Button variant="outline" onClick={() => window.print()}><Printer />Yazdır / PDF</Button>
+        <Button render={<Link href="/teklifler/yeni"><Plus />Yeni teklif</Link>} />
       </PageHeader>
-
-      <MetricGrid
-        items={[
-          { label: 'Musteri', value: currentQuotation.customer },
-          {
-            label: 'Durum',
-            value: meta.label,
-            badge: 'Teklif',
-            badgeVariant: meta.variant,
-          },
-          { label: 'Gecerlilik', value: formatDate(currentQuotation.validUntil) },
-          { label: 'Toplam', value: formatCurrency(totals.total) },
-        ]}
-      />
-
-      {isEditing ? (
-        <div className="grid gap-4 xl:grid-cols-3">
-          <SectionCard
-            title="Teklif Bilgileri"
-            description="Taslak belgeyi guncelleyin"
-            contentClassName="space-y-4"
-          >
-            <FieldGroup>
-              <Field>
-                <FieldLabel htmlFor="edit-quotation-customer">Musteri</FieldLabel>
-                <Input
-                  id="edit-quotation-customer"
-                  value={form.customer}
-                  onChange={(event) => updateField('customer', event.target.value)}
-                />
-              </Field>
-              <div className="grid gap-4 md:grid-cols-2">
-                <Input
-                  type="date"
-                  aria-label="Teklif tarihi"
-                  value={form.date}
-                  onChange={(event) => updateField('date', event.target.value)}
-                />
-                <Input
-                  type="date"
-                  aria-label="Geçerlilik tarihi"
-                  min={form.date}
-                  value={form.validUntil}
-                  onChange={(event) => updateField('validUntil', event.target.value)}
-                />
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_18rem] print:block">
+        <article className="min-w-0 rounded-xl border bg-card p-5 sm:p-7">
+          <div className="flex flex-wrap justify-between gap-4">
+            <div className="min-w-0">
+              <p className="text-xs text-muted-foreground">Müşteri</p>
+              <h2 className="mt-1 break-words text-lg font-semibold">{customer}</h2>
+              {currentAccountId && <Link className="text-xs text-primary hover:underline print:hidden"
+                href={'/cari-hesaplar/' + currentAccountId}>{currentAccountId}</Link>}
+            </div>
+            <dl className="space-y-1 text-sm">
+              <div className="flex justify-between gap-4">
+                <dt className="text-muted-foreground">Teklif tarihi</dt><dd>{formatDate(currentQuotation.date)}</dd>
               </div>
-              <Field>
-                <FieldLabel htmlFor="edit-quotation-note">Not</FieldLabel>
-                <Textarea
-                  id="edit-quotation-note"
-                  value={form.note}
-                  onChange={(event) => updateField('note', event.target.value)}
-                />
-              </Field>
-            </FieldGroup>
-          </SectionCard>
-
-          <SectionCard
-            title="Kalemler"
-            description="Teklif satirlarini guncelleyin"
-            contentClassName="space-y-4 xl:col-span-2"
-          >
+              <div className="flex justify-between gap-4">
+                <dt className="text-muted-foreground">Geçerlilik</dt><dd>{formatDate(currentQuotation.validUntil)}</dd>
+              </div>
+            </dl>
+          </div>
+          <div className="mt-6 flex justify-between gap-3 border-b pb-3 text-sm font-medium">
+            <span>Ürün ve hizmetler</span>
+            <span>KDV dahil</span>
+          </div>
+          <ul className="divide-y">
             {lines.map((line, index) => (
-              <div key={`edit-quotation-line-${index}`} className="space-y-3 rounded-lg border p-4">
-                <Input
-                  value={line.product}
-                  onChange={(event) => updateLine(index, 'product', event.target.value)}
-                />
-                <div className="grid gap-3 md:grid-cols-3">
-                  <Input
-                    value={line.quantity}
-                    onChange={(event) => updateLine(index, 'quantity', event.target.value)}
-                  />
-                  <Input
-                    value={line.unitPrice}
-                    onChange={(event) => updateLine(index, 'unitPrice', event.target.value)}
-                  />
-                  <Input
-                    value={line.taxRate}
-                    onChange={(event) => updateLine(index, 'taxRate', event.target.value)}
-                  />
+              <li key={index} className="flex break-inside-avoid flex-wrap items-center justify-between gap-3 py-4 text-sm">
+                <div className="min-w-0">
+                  <p className="break-words font-medium">{line.product}</p>
+                  {line.productId && <p className="text-xs text-muted-foreground">
+                    {getProductById(line.productId)?.sku || line.productId}
+                  </p>}
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {formatNumber(line.quantity)} × {formatCurrency(line.unitPrice)} · KDV %{formatNumber(line.taxRate)}
+                  </p>
                 </div>
-                <div className="flex justify-end">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => removeLine(index)}
-                    disabled={lines.length === 1}
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
-                </div>
-              </div>
+                <span className="font-medium tabular-nums">{formatCurrency(lineTotal(line))}</span>
+              </li>
             ))}
-            <div className="flex flex-wrap gap-2">
-              <Button type="button" variant="outline" onClick={addLine}>
-                <Plus data-icon="inline-start" />
-                Satir Ekle
-              </Button>
-              <Button onClick={() => void handleSave()}>Degisiklikleri Kaydet</Button>
-            </div>
-            <div className="grid gap-3 md:grid-cols-3">
-              <div className="rounded-lg border p-3 text-sm">
-                <p className="text-muted-foreground">Ara Toplam</p>
-                <p className="mt-1 font-medium">
-                  {formatCurrency(editTotals.subtotal)}
-                </p>
-              </div>
-              <div className="rounded-lg border p-3 text-sm">
-                <p className="text-muted-foreground">KDV</p>
-                <p className="mt-1 font-medium">{formatCurrency(editTotals.tax)}</p>
-              </div>
-              <div className="rounded-lg border p-3 text-sm">
-                <p className="text-muted-foreground">Genel Toplam</p>
-                <p className="mt-1 font-medium">{formatCurrency(editTotals.total)}</p>
-              </div>
-            </div>
-          </SectionCard>
-        </div>
-      ) : (
-        <div className="grid gap-4 xl:grid-cols-3">
-          <SectionCard
-            title="Teklif Ozet"
-            description="Ust bilgi alanlari"
-            contentClassName="space-y-4"
-          >
-            <DetailList
-              items={[
-                { label: 'Teklif No', value: currentQuotation.id },
-                { label: 'Musteri', value: currentQuotation.customer },
-                { label: 'Teklif Tarihi', value: formatDate(currentQuotation.date) },
-                { label: 'Gecerlilik', value: formatDate(currentQuotation.validUntil) },
-                {
-                  label: 'Bagli Fatura',
-                  value: currentQuotation.relatedInvoice ? (
-                    <Link
-                      href={`/faturalar/${currentQuotation.relatedInvoice}`}
-                      className="hover:underline"
-                    >
-                      {currentQuotation.relatedInvoice}
-                    </Link>
-                  ) : (
-                    'Henuz olusturulmadi'
-                  ),
-                },
-              ]}
-            />
-            <div className="rounded-lg border p-4">
-              <p className="text-xs text-muted-foreground">Not</p>
-              <p className="mt-2 whitespace-pre-line text-sm">
-                {currentQuotation.note || 'Not girilmedi.'}
+          </ul>
+          {currentQuotation.note && <p className="mt-5 whitespace-pre-line break-words border-l-2 border-primary/40 pl-3 text-sm">
+            {currentQuotation.note}
+          </p>}
+        </article>
+        <aside className="flex break-inside-avoid flex-col gap-4 rounded-xl border bg-card p-5 text-sm tabular-nums print:mt-4">
+          <div className="flex items-center justify-between font-medium">Teklif durumu <Badge variant={meta.variant}>{meta.label}</Badge></div>
+          <p className="flex justify-between text-muted-foreground">Ara toplam <span>{formatCurrency(totals.subtotal)}</span></p>
+          <p className="flex justify-between text-muted-foreground">KDV <span>{formatCurrency(totals.tax)}</span></p>
+          <div className="border-t pt-4">
+            <p className="text-xs text-muted-foreground">Genel toplam</p>
+            <p className="mt-1 break-words text-2xl font-semibold tracking-tight">{formatCurrency(totals.total)}</p>
+          </div>
+          {relatedInvoice && <Link className="text-primary hover:underline print:hidden"
+            href={'/faturalar/' + relatedInvoice}>Bağlı fatura · {relatedInvoice}</Link>}
+          {canConvert && <Button disabled={pending} onClick={() => void apply('convert')}>Faturaya çevir</Button>}
+          {draft && (
+            <div className="grid gap-2 print:hidden">
+              <Button variant="outline" aria-describedby="quotation-notification" disabled={pending} onClick={() => void apply('sent')}>Gönderildi olarak işaretle</Button>
+              <p id="quotation-notification" className="break-words text-xs text-muted-foreground">
+                {email ? 'E-posta ayarları etkinse ' + email + ' adresine bildirim gönderilir.' :
+                  'Kayıtlı e-posta adresi yoksa yalnızca teklif durumu değişir.'}
               </p>
             </div>
-          </SectionCard>
-
-          <SectionCard
-            title="Kalemler"
-            description="Teklif satirlari"
-            contentClassName="space-y-3 xl:col-span-2"
-          >
-            {currentQuotation.lines.map((line) => (
-              <div
-                key={`${currentQuotation.id}-${line.product}`}
-                className="rounded-lg border p-4"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-medium">{line.product}</p>
-                    <p className="text-xs text-muted-foreground">
-                      {line.quantity} x {formatCurrency(line.unitPrice)} - %
-                      {line.taxRate} KDV
-                    </p>
-                  </div>
-                  <Badge variant="outline">{formatCurrency(lineTotal(line))}</Badge>
-                </div>
-              </div>
-            ))}
-            <div className="grid gap-3 md:grid-cols-3">
-              <div className="rounded-lg border p-3 text-sm">
-                <p className="text-muted-foreground">Ara Toplam</p>
-                <p className="mt-1 font-medium">
-                  {formatCurrency(totals.subtotal)}
-                </p>
-              </div>
-              <div className="rounded-lg border p-3 text-sm">
-                <p className="text-muted-foreground">KDV</p>
-                <p className="mt-1 font-medium">{formatCurrency(totals.tax)}</p>
-              </div>
-              <div className="rounded-lg border p-3 text-sm">
-                <p className="text-muted-foreground">Genel Toplam</p>
-                <p className="mt-1 font-medium">{formatCurrency(totals.total)}</p>
-              </div>
+          )}
+          {sent && (
+            <div className="flex flex-wrap gap-2 print:hidden">
+              <Button className="flex-1" variant="outline" disabled={pending} onClick={() => void apply('accepted')}>Kabul edildi</Button>
+              <Button className="flex-1" variant="outline" disabled={pending} onClick={() => void apply('rejected')}>Reddedildi</Button>
             </div>
-          </SectionCard>
-        </div>
-      )}
+          )}
+          {sent && <Button variant="ghost" disabled={pending} onClick={() => void apply('expired')}>Süresi doldu</Button>}
+        </aside>
+      </div>
     </>
   )
 }

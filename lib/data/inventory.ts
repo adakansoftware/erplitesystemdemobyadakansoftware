@@ -6,7 +6,7 @@ export type Warehouse = {
   location: string
   manager: string
   capacity: number
-  used: number
+  quantities: Array<{ unit: string; quantity: number }>
   itemCount: number
   status: 'active' | 'passive'
 }
@@ -18,8 +18,8 @@ export const warehouses: Warehouse[] = [
     location: 'Ikitelli OSB, Istanbul',
     manager: 'Ahmet Yilmaz',
     capacity: 5000,
-    used: 3820,
-    itemCount: 642,
+    quantities: [],
+    itemCount: 0,
     status: 'active',
   },
   {
@@ -28,8 +28,8 @@ export const warehouses: Warehouse[] = [
     location: 'Tuzla, Istanbul',
     manager: 'Selin Kaya',
     capacity: 3000,
-    used: 1640,
-    itemCount: 318,
+    quantities: [],
+    itemCount: 0,
     status: 'active',
   },
   {
@@ -38,8 +38,8 @@ export const warehouses: Warehouse[] = [
     location: 'Bayrampasa, Istanbul',
     manager: 'Burak Demir',
     capacity: 1200,
-    used: 980,
-    itemCount: 204,
+    quantities: [],
+    itemCount: 0,
     status: 'active',
   },
   {
@@ -48,8 +48,8 @@ export const warehouses: Warehouse[] = [
     location: 'Ostim, Ankara',
     manager: 'Elif Sahin',
     capacity: 2000,
-    used: 410,
-    itemCount: 96,
+    quantities: [],
+    itemCount: 0,
     status: 'passive',
   },
 ]
@@ -72,6 +72,7 @@ export type StockMovement = {
   warehouseId: string
   date: string
   qty: number
+  unit?: string
   note: string
   relatedDoc?: string
   product: string
@@ -79,6 +80,38 @@ export type StockMovement = {
   type: MovementType
   warehouse: string
   user: string
+}
+
+export function warehouseUsage(movements: Pick<StockMovement, 'warehouseId' | 'productId' | 'type' | 'qty' | 'unit'>[]) {
+  const units = new Map<string, string>()
+  const balances = new Map<string, Map<string, number>>()
+  for (const { warehouseId, productId, type, qty, unit } of movements) {
+    if (!warehouseId || !productId) continue
+    if (unit) units.set(productId, unit.trim())
+    const products = balances.get(warehouseId) ?? new Map<string, number>()
+    // Transfer legs and adjustments are already signed. Keep thousandths until the final sum.
+    const change = Math.round(qty * 1000) * (type === 'out' ? -1 : 1)
+    products.set(productId, (products.get(productId) ?? 0) + change)
+    balances.set(warehouseId, products)
+  }
+  const usage = new Map<string, Pick<Warehouse, 'quantities' | 'itemCount'>>()
+  for (const [id, products] of balances) {
+    const groups = new Map<string, { unit: string; quantity: number }>()
+    let itemCount = 0
+    for (const [productId, balance] of products) {
+      if (balance <= 0) continue
+      const unit = units.get(productId) ?? ''
+      const key = unit.toLocaleLowerCase('tr-TR')
+      const group = groups.get(key) ?? { unit, quantity: 0 }
+      group.quantity += balance
+      groups.set(key, group)
+      itemCount++
+    }
+    const quantities = Array.from(groups.values(), ({ unit, quantity }) => ({ unit, quantity: quantity / 1000 }))
+      .sort((a, b) => a.unit.localeCompare(b.unit, 'tr-TR'))
+    usage.set(id, { quantities, itemCount })
+  }
+  return usage
 }
 
 export const stockMovements: StockMovement[] = [

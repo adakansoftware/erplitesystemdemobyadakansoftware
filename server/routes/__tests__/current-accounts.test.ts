@@ -31,6 +31,18 @@ beforeEach(() => {
 })
 
 describe('Active current accounts', () => {
+  it('loads balances with the page, including accounts without transactions', async () => {
+    query.mockResolvedValueOnce({ rows: [[id], ['CARI-002']] }).mockResolvedValueOnce({ rows: [['2']] })
+    const response = await app.request('/current-accounts?limit=2')
+    expect(response.status).toBe(200)
+    expect(query).toHaveBeenCalledTimes(2)
+    const [sql] = query.mock.calls[0]
+    expect(sql).toContain('left join "transactions"')
+    expect(sql).toContain('"transactions"."tenant_id" = "current_accounts"."tenant_id"')
+    expect(sql).toContain('"transactions"."current_account_id" = "current_accounts"."id"')
+    expect(sql).toContain('group by "current_accounts"."id"')
+  })
+
   it.each(['page=abc', 'page=1.5', 'limit=0', 'limit=-1'])('rejects invalid pagination %s', async params => {
     expect((await app.request('/current-accounts?' + params)).status).toBe(400)
     expect(query).not.toHaveBeenCalled()
