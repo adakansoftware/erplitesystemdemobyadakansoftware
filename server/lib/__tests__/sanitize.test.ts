@@ -1,17 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
-
-vi.mock('isomorphic-dompurify', () => ({
-  default: {
-    sanitize(value: string) {
-      return value
-        .replace(/<script.*?>.*?<\/script>/gi, '')
-        .replace(/\son\w+="[^"]*"/gi, '')
-        .replace(/\son\w+='[^']*'/gi, '')
-        .replace(/\son\w+=([^\s>]+)/gi, '')
-    },
-  },
-}))
-
+import { describe, expect, it } from 'vitest'
 import { sanitizeValue } from '../../middleware/sanitize'
 
 describe('sanitizeValue', () => {

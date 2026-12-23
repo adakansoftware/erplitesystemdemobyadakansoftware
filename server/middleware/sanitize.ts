@@ -1,8 +1,8 @@
-import DOMPurify from 'isomorphic-dompurify'
+import sanitizeHtml from 'sanitize-html'
 import { createMiddleware } from 'hono/factory'
 
 export function sanitizeValue(value: unknown): unknown {
-  if (typeof value === 'string') return DOMPurify.sanitize(value)
+  if (typeof value === 'string') return sanitizeHtml(value)
   if (Array.isArray(value)) return value.map(sanitizeValue)
   if (value && typeof value === 'object') {
     return Object.fromEntries(
