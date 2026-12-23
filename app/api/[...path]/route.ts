@@ -100,7 +100,8 @@ async function proxy(
     })
   } catch (error) {
     if (error instanceof Error) {
-      console.error('API handler failed', error.name, 'code' in error ? error.code : '', error.stack?.split('\n').find(line => line.trim().startsWith('at ')))
+      const dependency = error.message.match(/(?:external module |Cannot find module ['"])([\w@./-]+)/)?.[1]
+      console.error('API handler failed', error.name, 'code' in error ? error.code : '', dependency)
     }
     return Response.json(
       { message: 'API proxy su anda ulasilamiyor.' },
