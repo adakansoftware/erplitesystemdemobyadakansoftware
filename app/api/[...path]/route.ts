@@ -70,7 +70,7 @@ async function proxy(
     }
 
     let upstream: Response
-    if (process.env.VERCEL === '1' && !process.env.API_PROXY_TARGET) {
+    if (process.env.NODE_ENV === 'production' && process.env.DATABASE_URL && !process.env.API_PROXY_TARGET) {
       const { app } = await import('@server/app')
       upstream = await app.fetch(new Request(targetUrl, init))
     } else {
@@ -98,7 +98,10 @@ async function proxy(
       statusText: upstream.statusText,
       headers: responseHeaders,
     })
-  } catch {
+  } catch (error) {
+    if (error instanceof Error) {
+      console.error('API handler failed', error.name, 'code' in error ? error.code : '', error.stack?.split('\n').find(line => line.trim().startsWith('at ')))
+    }
     return Response.json(
       { message: 'API proxy su anda ulasilamiyor.' },
       { status: 502 },
