@@ -21,3 +21,5 @@ tsconfig.tsbuildinfo
 backups/
 *.jsonl.gz
 *.jsonl.gz.partial
+
+debug.log

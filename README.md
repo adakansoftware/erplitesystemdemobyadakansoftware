@@ -27,13 +27,13 @@ API için bir terminalde `npm run dev:api:watch`, web için ikinci terminalde `n
 2. API'yi güncellemeden önce hedef bağlantıyla `npm run db:migrate` çalıştırın. `0009_two_factor` kullanıcı tablosuna üç isteğe bağlı alan ekler. `0010_task_document_links` görev bağlantılarının uzunluk sınırını 30 karaktere çıkarır. Mevcut kullanıcılar için ikinci adım kapalı başlar.
 3. API ve web sürümlerini birlikte güncelleyin. Yeni bir kullanıcıyla giriş, fatura ve görev işlemlerini kontrol edin. Geri dönüş gerekirse eklenen sütunları koruyun. İki adımlı doğrulamayı etkinleştiren hesaplar varsa bu kontrolü destekleyen bir sürüm kullanın.
 
-`main` dalına gönderim GitHub Actions üzerinden testlerden sonra dağıtımı başlatır. Fly dağıtımı veritabanı geçişini otomatik çalıştırmaz. Hedef veritabanını dağıtımdan önce güncelleyin.
+`main` dalına gönderim GitHub Actions testlerini ve Vercel Git entegrasyonuyla üretim dağıtımını bağımsız başlatır. Vercel'de `API_PROXY_TARGET` boşsa HTTP isteklerini aynı uygulamadaki Hono karşılar. Üretimde `DATABASE_URL`, `JWT_SECRET` ve `APP_ORIGIN` tanımlayın. WebSocket, zamanlanmış görevler ve kuyruk işleyicisi için ayrı sunucu gerekir. Fly ve Vercel'e ayrı dağıtım için main üzerinde Deploy iş akışını elle başlatın. Hedef veritabanını dağıtımdan önce güncelleyin.
 
 ### GitHub Actions ve Vercel
 
 GitHub Actions üzerinden dağıtım için depo ayarlarında `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` ve `FLY_API_TOKEN` gerekir. İş akışı eksik ayarların yalnızca adlarını gösterir. Vercel’in doğrudan Git bağlantısı varsa aynı commit için ayrı bir web dağıtımı görülebilir.
 
-Vercel projesinde `API_PROXY_TARGET` çalışan API’nin HTTPS adresiyle ve `/api` son ekiyle tanımlanır. Bu değer yoksa web sunucusu kendi 3001 portuna bağlanmaya çalışır. Web ve API için `APP_ORIGIN` değerini tarayıcıdaki web adresiyle eşleştirin. Dağıtımdan sonra çerezsiz `GET /api/auth/me` isteğinde beklenen yanıt HTTP 401’dir. HTTP 502 durumunda API adresini ve sunucunun çalıştığını kontrol edin.
+Ayrı API sunucusu kullanıldığında `API_PROXY_TARGET` çalışan API’nin HTTPS adresiyle ve `/api` son ekiyle tanımlanır. Web ve API için `APP_ORIGIN` değerini tarayıcıdaki web adresiyle eşleştirin. Dağıtımdan sonra çerezsiz `GET /api/auth/me` isteğinde beklenen yanıt HTTP 401’dir.
 
 ### Docker Compose
 

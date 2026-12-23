@@ -69,7 +69,13 @@ async function proxy(
       if (size) init.body = new Blob(chunks)
     }
 
-    const upstream = await fetch(targetUrl, init)
+    let upstream: Response
+    if (process.env.VERCEL === '1' && !process.env.API_PROXY_TARGET) {
+      const { app } = await import('@server/app')
+      upstream = await app.fetch(new Request(targetUrl, init))
+    } else {
+      upstream = await fetch(targetUrl, init)
+    }
     const responseHeaders = new Headers({ 'Cache-Control': 'private, no-store' })
     const upstreamContentType = upstream.headers.get('content-type')
     const cookieSource = upstream.headers as Headers & {
