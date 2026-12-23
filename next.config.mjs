@@ -6,9 +6,6 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   serverExternalPackages: ['bullmq', 'ioredis', 'nodemailer', 'postgres'],
-  outputFileTracingIncludes: {
-    '/api/**/*': ['node_modules/postgres/**', 'node_modules/bullmq/dist/cjs/**', 'node_modules/ioredis/**', 'node_modules/nodemailer/**'],
-  },
   poweredByHeader: false,
   async headers() {
     return [{
