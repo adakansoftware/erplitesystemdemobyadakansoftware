@@ -14,6 +14,8 @@ import {
 import { cached, tenantCacheKey } from '../lib/cache'
 import { fail, ok } from '../lib/http'
 import { toNumber } from '../lib/serializers'
+import { requireRole } from '../middleware/auth'
+import type { Source } from '../../lib/accounting'
 
 function reportMonths(period = 'month') {
   switch (period) {
@@ -26,6 +28,34 @@ function reportMonths(period = 'month') {
 }
 
 export const reportsRoutes = new Hono()
+
+reportsRoutes.get('/sales-ledger', requireRole('admin', 'manager'), async c => {
+  const tenant = c.get('tenantId')
+  if (!tenant) return fail(c, 403, 'Tenant scope required')
+  // Aggregate lines and payments independently to avoid multiplying invoice amounts.
+  const rows = await db.execute<Source>(sql`
+    with sales as (
+      select i.id, i.customer, i.issue_date::text as issued, i.status,
+        coalesce(round(sum(l.quantity*l.unit_price)*100),0)::text as net,
+        coalesce(round(sum(l.quantity*l.unit_price*(1+l.tax_rate/100))*100),0)::text as gross
+      from invoices i left join invoice_lines l on l.invoice_id=i.id
+      where i.tenant_id=${tenant} and i.status in ('sent','paid','overdue')
+      group by i.id
+    ), receipts as (
+      select t.related_doc_id, json_agg(json_build_object(
+        'id', t.id, 'date', t.date, 'amount', round(t.amount*100)::text,
+        'currency', a.currency, 'kind', a.type, 'direction', t.type
+      )) as payments
+      from transactions t join finance_accounts a on a.id=t.finance_account_id and a.tenant_id=t.tenant_id
+      where t.tenant_id=${tenant} and t.related_doc_type='invoice'
+      group by t.related_doc_id
+    )
+    select sales.*, coalesce(receipts.payments, '[]'::json) as payments
+    from sales left join receipts on receipts.related_doc_id=sales.id
+    order by issued desc, sales.id
+  `)
+  return ok(c, rows)
+})
 
 reportsRoutes.get('/sales-summary', async (c) => {
   const tenantId = c.get('tenantId')

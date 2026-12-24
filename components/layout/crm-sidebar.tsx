@@ -22,10 +22,11 @@ import { navGroups } from '@/lib/nav'
 export function CrmSidebar() {
   const { setOpenMobile } = useSidebar()
   const pathname = usePathname()
-  const { currentUser } = useAuth()
+  const { currentUser, isManager } = useAuth()
   const visibleGroups = navGroups.map((group) => ({
     ...group,
     items: group.items.filter((item) => {
+      if (item.href === '/muhasebe' && !isManager) return false
       if (item.href === '/ayarlar' && currentUser?.role !== 'admin') {
         return false
       }

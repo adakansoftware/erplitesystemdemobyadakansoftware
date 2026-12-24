@@ -8,6 +8,7 @@ import { backup, restore } from '../server/lib/backup'
 import { remind } from '../server/lib/reminders'
 import { makeWorkbook, readCatalog } from '../lib/excel'
 import { columns } from '../lib/product-import'
+import type { Source } from '../lib/accounting'
 
 async function main() {
   assert(process.env.ERP_TEST_RUN && process.env.DATABASE_URL?.startsWith('postgres://erp_test:'))
@@ -36,6 +37,7 @@ async function main() {
   token = (await login.json()).data.token
   await call('/auth/me')
   await call('/finance/accounts', {},403)
+  await call('/reports/sales-ledger', undefined, 403)
   await call('/products', {},403)
   await call('/invoices', {},403)
   const rotate = () => app.request('/api/auth/refresh',{method:'POST', headers:{'x-refresh-token':refresh}})
@@ -158,6 +160,14 @@ async function main() {
   await call('/invoices/'+invoice.id+'/status',{status:'paid',financeAccountId:'missing'},409,'PUT')
   const pay = () => call('/invoices/'+invoice.id+'/status',{status:'paid',financeAccountId:cashAccount.id},200,'PUT')
   await Promise.all([pay(),pay()])
+  const ledger: Source[] = await call('/reports/sales-ledger')
+  assert(!ledger.some(row => row.id === 'OTHER-1'))
+  const sale = ledger.find(row => row.id === invoice.id)
+  assert(sale)
+  assert.equal(sale.net, '4000')
+  assert.equal(sale.gross, '4800')
+  assert.equal(sale.payments.length, 1)
+  assert.equal(sale.payments[0].amount, sale.gross)
   const payments = await sql`select id,amount,finance_account_id from transactions where related_doc_id=${invoice.id}`
   assert.equal(payments.length,1)
   assert.equal(payments[0].finance_account_id,cashAccount.id)

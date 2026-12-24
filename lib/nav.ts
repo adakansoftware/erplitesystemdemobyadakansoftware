@@ -1,6 +1,7 @@
 import {
   ArrowLeftRight,
   BarChart3,
+  BookOpen,
   Building2,
   CheckSquare,
   FileText,
@@ -62,6 +63,7 @@ export const navGroups: NavGroup[] = [
     label: 'Analiz',
     items: [
       { title: 'Raporlar', href: '/raporlar', icon: BarChart3 },
+      { title: 'Muhasebe', href: '/muhasebe', icon: BookOpen },
       { title: 'Ayarlar', href: '/ayarlar', icon: Settings },
     ],
   },
