@@ -42,6 +42,7 @@ try {
   assert.deepEqual(await client`select id from users order by id`, ids)
   console.log('Repeated seeding blocked without replacing existing users OK')
   run('scripts/check-erp.ts')
+  run('scripts/check-operations.ts')
   run('scripts/check-inventory.ts')
   run('scripts/check-mfa.ts')
   if (process.argv.includes('--browser')) {

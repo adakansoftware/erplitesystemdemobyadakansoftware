@@ -1,11 +1,12 @@
 import { istanbulDate } from '../../lib/data/follow-up'
 import { archiveTestRoutes } from './archive-test'
 import { Hono } from 'hono'
+import { HTTPException } from 'hono/http-exception'
 import { and, desc, eq, ilike, inArray, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../db/client'
 import { requireActiveAccount } from '../lib/account'
-import { currentAccounts, invoiceLines, invoices, quotations } from '../db/schema'
+import { currentAccounts, invoiceLines, invoices, quotations, products } from '../db/schema'
 import { audit } from '../lib/audit'
 import { clientAddress } from '../lib/request'
 import { invalidate, tenantCachePattern } from '../lib/cache'
@@ -43,6 +44,61 @@ async function invalidateInvoiceData(tenantId: string) {
 
 export const invoicesRoutes = new Hono()
 invoicesRoutes.route('/', archiveTestRoutes)
+
+const counterSchema = z.object({
+  requestId:z.uuid(), financeAccountId:z.string().min(1).max(20),
+  customer:z.string().trim().min(1).max(255),
+  items:z.array(z.object({
+    id:z.string().min(1).max(20), quantity:z.number().int().min(1).max(999999),
+    price:z.number().positive(), tax:z.number().min(0).max(100),
+  })).min(1).max(100),
+})
+
+invoicesRoutes.post('/counter', requireRole('admin','manager'), validate(counterSchema), async c => {
+  const tenant = c.get('tenantId')
+  const user = c.get('user')?.id
+  if (!tenant || !user) return fail(c,403,'Tenant scope required')
+  const body = c.get('validatedBody') as z.infer<typeof counterSchema>
+  const ids = body.items.map(item => item.id)
+  if (new Set(ids).size !== ids.length) return fail(c,400,'Aynı ürünü tek satırda gönderin.')
+  const result = await saveDocument(async tx => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${tenant + body.requestId},0))`)
+    const [saved] = await tx.execute<{invoice_id:string; matches:boolean}>(sql`
+      select invoice_id, request_body=${JSON.stringify(body)}::jsonb as matches from counter_sales
+      where tenant_id=${tenant} and request_id=${body.requestId}`)
+    if (saved) {
+      if (!saved.matches) throw new HTTPException(409,{message:'Bu işlem kodu daha önce kullanılmış.'})
+      return { id:saved.invoice_id, repeated:true }
+    }
+    const catalog = await tx.select().from(products).where(and(
+      eq(products.tenantId,tenant),eq(products.status,'active'),inArray(products.id,ids),
+    )).orderBy(products.id).for('update')
+    const lines = salesLines.safeParse(body.items.map(item => {
+      const p = catalog.find(row => row.id === item.id)
+      if (!p || Number(p.salePrice) !== item.price || Number(p.taxRate) !== item.tax) {
+        throw new HTTPException(409,{message:'Ürün veya fiyat değişti. Sepeti kontrol edin.'})
+      }
+      return {productId:p.id,product:p.name,unitPrice:item.price,quantity:item.quantity,taxRate:item.tax}
+    }))
+    if (!lines.success) throw new HTTPException(422,{message:'Satış tutarını kontrol edin.'})
+    const today = istanbulDate()
+    const draft = await createDraft(tx,tenant,{
+      customer:body.customer,issueDate:today,dueDate:today,createdBy:user,note:'Hızlı satış',
+    },lines.data)
+    if (!draft.ok) throw new HTTPException(422,{message:'Satış deposunda yeterli stok yok.'})
+    const id = draft.invoiceId
+    const paid = await createInvoicePaymentTransaction(id,user,tx,body.financeAccountId)
+    if (!paid) throw new HTTPException(422,{message:'Tutarı ve aktif TL hesabını kontrol edin.'})
+    await tx.update(invoices).set({status:'paid'}).where(and(eq(invoices.id,id),eq(invoices.tenantId,tenant)))
+    await tx.execute(sql`insert into counter_sales(tenant_id, request_id, invoice_id, request_body)
+      values (${tenant},${body.requestId},${id},${JSON.stringify(body)}::jsonb)`)
+    return {id,repeated:false}
+  })
+  await invalidateInvoiceData(tenant)
+  if (!result.repeated) await audit({userId:user,action:'create',entity:'invoice',entityId:result.id,
+    newValues:{source:'counter',requestId:body.requestId},ip:clientAddress(c)})
+  return created(c,result)
+})
 
 invoicesRoutes.get('/', async (c) => {
   const tenantId = c.get('tenantId')

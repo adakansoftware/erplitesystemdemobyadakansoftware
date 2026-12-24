@@ -1,6 +1,8 @@
 import {
   ArrowLeftRight,
   BarChart3,
+  ScanBarcode,
+  ContactRound,
   BookOpen,
   Building2,
   CheckSquare,
@@ -51,6 +53,7 @@ export const navGroups: NavGroup[] = [
     label: 'Ticari işlemler',
     items: [
       { title: 'Ürünler', href: '/urunler', icon: Package },
+      { title: 'Hızlı Satış', href: '/hizli-satis', icon: ScanBarcode },
       { title: 'Stok', href: '/stok', icon: Warehouse },
       { title: 'Teklifler', href: '/teklifler', icon: FileText },
       { title: 'Faturalar', href: '/faturalar', icon: Receipt },
@@ -64,6 +67,7 @@ export const navGroups: NavGroup[] = [
     items: [
       { title: 'Raporlar', href: '/raporlar', icon: BarChart3 },
       { title: 'Muhasebe', href: '/muhasebe', icon: BookOpen },
+      { title: 'Personel', href: '/personel', icon: ContactRound },
       { title: 'Ayarlar', href: '/ayarlar', icon: Settings },
     ],
   },

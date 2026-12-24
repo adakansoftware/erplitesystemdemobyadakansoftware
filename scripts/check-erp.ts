@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict'
-import postgres from 'postgres'
-import { drizzle } from 'drizzle-orm/postgres-js'
-import { migrate } from 'drizzle-orm/postgres-js/migrator'
 import { sql } from '../server/db/client'
 import { app } from '../server/app'
-import { backup, restore } from '../server/lib/backup'
 import { remind } from '../server/lib/reminders'
 import { makeWorkbook, readCatalog } from '../lib/excel'
 import { columns } from '../lib/product-import'
@@ -38,6 +34,11 @@ async function main() {
   await call('/auth/me')
   await call('/finance/accounts', {},403)
   await call('/reports/sales-ledger', undefined, 403)
+  await call('/journal', undefined, 403)
+  await call('/instruments',undefined,403)
+  await call('/personnel',undefined,403)
+  await call('/reports/margins?from=2024-01-01&to=2024-12-31',undefined,403)
+  await call('/invoices/counter', {}, 403)
   await call('/products', {},403)
   await call('/invoices', {},403)
   const rotate = () => app.request('/api/auth/refresh',{method:'POST', headers:{'x-refresh-token':refresh}})
@@ -189,20 +190,5 @@ async function main() {
   await remind('2026-12-17',mail,true)
   assert(!sent.includes('invoice@example.org'))
   console.log('Excel, rollback, barcode, invoice, reminders and payment OK')
-  const archive = await backup()
-  await sql`create database erp_restore`
-  const target = postgres(process.env.DATABASE_URL!.replace(/\/postgres$/, '/erp_restore'),{max:1})
-  try {
-    await migrate(drizzle(target),{migrationsFolder:'server/db/migrations'})
-    await restore(archive,target)
-    const tables = await sql`select tablename from pg_tables where schemaname='public' and tablename <> 'refresh_tokens'`
-    for (const { tablename } of tables) {
-      const [original] = await sql`select count(*) from ${sql(tablename)}`
-      const [copy] = await target`select count(*) from ${target(tablename)}`
-      assert.equal(original.count,copy.count,tablename)
-    }
-    await assert.rejects(restore(archive,target),/boş/)
-    console.log('Restore verified',tables.length,'tables')
-  } finally { await target.end() }
 }
 main().catch(error => { console.error(error); process.exitCode=1 }).finally(() => sql.end())

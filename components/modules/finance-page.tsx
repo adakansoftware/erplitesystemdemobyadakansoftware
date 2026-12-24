@@ -116,6 +116,8 @@ export function FinancePageClient() {
     <>
       <PageHeader title="Kasa & Banka" description="Hesap bakiyeleri ve son hareketler.">
         {isManager && <>
+          <Button variant="outline" render={<Link href="/kasa-banka/mutabakat">Ekstre mutabakatı</Link>} />
+          <Button variant="outline" render={<Link href="/kasa-banka/evrak">Çek ve senet</Link>} />
           <Button variant="outline" onClick={() => open('account')}><Plus />Yeni hesap</Button>
           <Button variant="outline" disabled={!active.length} onClick={() => open('expense')}><Minus />Gider ekle</Button>
           <Button disabled={!active.length} onClick={() => open('income')}><Plus />Gelir ekle</Button>

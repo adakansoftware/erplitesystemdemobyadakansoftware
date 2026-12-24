@@ -56,6 +56,7 @@ export default function AccountingPage() {
   if (!isManager) return <p>Bu rapora yalnızca yönetici ve müdürler erişebilir.</p>
   return <>
     <PageHeader title="Muhasebe" description="Satış ve tahsilat önizlemesi · TL">
+      <Button render={<Link href="/muhasebe/defter">Fişler ve mizan</Link>} />
       <Button variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}><RefreshCw />Yenile</Button>
       <Button disabled={!query.isSuccess || invalid} onClick={exportReport}><Download />Excel indir</Button>
     </PageHeader>

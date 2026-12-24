@@ -18,6 +18,9 @@ import { productsRoutes } from './routes/products'
 import { purchaseOrdersRoutes } from './routes/purchase-orders'
 import { quotationsRoutes } from './routes/quotations'
 import { reportsRoutes } from './routes/reports'
+import { journalRoutes } from './routes/journal'
+import { instrumentRoutes } from './routes/instruments'
+import { personnelRoutes } from './routes/personnel'
 import { settingsRoutes } from './routes/settings'
 import { stockRoutes } from './routes/stock'
 import { usersRoutes } from './routes/users'
@@ -79,6 +82,9 @@ app.route('/crm', crmRoutes)
 app.route('/stock', stockRoutes)
 app.route('/settings', settingsRoutes)
 app.route('/reports', reportsRoutes)
+app.route('/journal', journalRoutes)
+app.route('/instruments', instrumentRoutes)
+app.route('/personnel',personnelRoutes)
 app.route('/users', usersRoutes)
 
 app.notFound((c) => c.json({ error: 'Not found' }, 404))

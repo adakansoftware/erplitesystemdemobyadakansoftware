@@ -23,6 +23,28 @@ API için bir terminalde `npm run dev:api:watch`, web için ikinci terminalde `n
 
 ## Mevcut kurulumları güncelleme
 
+### Muhasebe, hızlı satış ve personel
+
+Bu sürümde önce eski sürümle yedek alın. `0011_journal` ve `0012_personnel` geçişlerini sırasıyla uygulayın. Eski sürümün yedekleme işlemi yeni tabloları içermez. Yeni uygulama ve yedekleme görevini birlikte güncelleyin. Başarısız geçişte uygulamayı yayımlamayın. Geri dönüşte yeni tabloları silmeyin.
+
+| Ekran | Yetki | Kapsam |
+| --- | --- | --- |
+| Muhasebe → Fişler ve mizan | Yönetici ve müdür | TL fişleri, hesap bazlı devir ve kapanış, ters kayıt. Yalnızca yönetici dönem kapatabilir. Kilit manuel deftere uygulanır. |
+| Hızlı Satış | Yönetici ve müdür | Barkod veya SKU ile satış, aktif TL hesabına daha önce alınmış tahsilatın kaydı. Fatura ve stok çıkışı aynı işlemde oluşur. |
+| Kasa & Banka → Ekstre mutabakatı | Yönetici ve müdür | UTF-8 CSV ile yerel karşılaştırma. Başlık `Tarih;Tutar;Açıklama`, örnek `2026-01-10;-125,50;Ödeme`. Tarih aralığını hesap özetiyle karşılaştırın. |
+| Kasa & Banka → Çek ve senet | Yönetici ve müdür | Vade, tahsil veya ödeme, iade, iptal ve elle girilen kurlardan fark hesabı. Kasa, banka ve fiş kayıtlarını ayrıca kontrol edin. |
+| Stok → Üretim | Yönetici ve müdür | Aynı depoda malzeme çıkışı ve mamul girişi. Parti numarası şirket içinde benzersizdir. Malzeme maliyeti ürün kartlarından hesaplanır. |
+| Raporlar → Ürün kârlılığı | Yönetici ve müdür | Fatura bazlı KDV hariç satışlar ve stok çıkışında kaydedilen maliyetler. Eksik miktar veya maliyetler ayrı gösterilir. |
+| Personel | Yönetici | Sicil, departman, işe giriş, aktiflik ve izin aralıkları. Personel kaydı giriş yetkisi vermez. |
+
+Manuel defter ile satış önizlemesi ayrı çalışır. Fiş kaydetmek e-belge düzenlemez. Dönemi kapatmadan önce devir, kur ve karşı hesapları kontrol edin. Kilit tarihine kadar defter kayıtları değiştirilemez. Açık dönemde ters fiş kullanılabilir.
+
+Hızlı satış ekranı karttan çekim yapmaz. Sonuç belirsizse aynı ekranda tekrar deneyin. İstek kimliği sayfa yenilenene kadar korunur. Ekran kapanırsa yeni bir satış açmadan önce fatura ve tahsilat kayıtlarını kontrol edin.
+
+Yedek biçimi `adakan-erp-v2` oldu. Geri yükleme önceki v1 dosyalarını da kabul eder. Yalnızca geçişleri tamamlanmış ayrı ve boş bir veritabanında geri yükleyin. Üretimde yedek saklama alanı ve görev zamanlaması ayrıca doğrulanmalıdır. Vercel üzerindeki HTTP işleyicisi, `server/index.ts` içindeki zamanlanmış işleri başlatmaz.
+
+### Genel güncelleme adımları
+
 1. Hedef veritabanını doğrulayın ve güncel yedeğini alın. Bağımlılıkları `npm ci` ile hazırlayın.
 2. API'yi güncellemeden önce hedef bağlantıyla `npm run db:migrate` çalıştırın. `0009_two_factor` kullanıcı tablosuna üç isteğe bağlı alan ekler. `0010_task_document_links` görev bağlantılarının uzunluk sınırını 30 karaktere çıkarır. Mevcut kullanıcılar için ikinci adım kapalı başlar.
 3. API ve web sürümlerini birlikte güncelleyin. Yeni bir kullanıcıyla giriş, fatura ve görev işlemlerini kontrol edin. Geri dönüş gerekirse eklenen sütunları koruyun. İki adımlı doğrulamayı etkinleştiren hesaplar varsa bu kontrolü destekleyen bir sürüm kullanın.

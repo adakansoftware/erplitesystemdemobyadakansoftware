@@ -510,6 +510,7 @@ export function StockPageClient() {
         title="Stok"
         description="Depo doluluğu, ürün miktarları ve stok hareketleri."
       >
+        {isManager && <Button variant="outline" render={<Link href="/stok/uretim">Üretim</Link>} />}
         {isManager && hydrated && !warehouseError && (
           <>
             <NewWarehouseDialog warehouses={activeWarehouses} createWarehouse={createWarehouse} />
@@ -862,6 +863,7 @@ export function StockPageClient() {
 }
 
 export function ReportsPageClient() {
+  const {isManager:canReviewMargins} = useAuth()
   const { deals, invoices, leads, products, quotations, transactions, warehouses, financeAccounts, error, collectionErrors } = useErpCollections()
   const [reportTab, setReportTab] = useState('summary')
   const [period, setPeriod] = useState<'month' | 'quarter' | 'year' | 'all'>('quarter')
@@ -1039,6 +1041,7 @@ export function ReportsPageClient() {
         title="Raporlar"
         description={'Dönem sonu · ' + formatDate(referenceDate.toLocaleDateString('sv-SE'))}
       >
+        {canReviewMargins && <Button variant="outline" render={<Link href="/raporlar/karlilik">Ürün kârlılığı</Link>} />}
         <Select
           value={period}
           onValueChange={(value) =>

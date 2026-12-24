@@ -15,6 +15,7 @@ import { cached, tenantCacheKey } from '../lib/cache'
 import { fail, ok } from '../lib/http'
 import { toNumber } from '../lib/serializers'
 import { requireRole } from '../middleware/auth'
+import { z } from 'zod'
 import type { Source } from '../../lib/accounting'
 
 function reportMonths(period = 'month') {
@@ -28,6 +29,37 @@ function reportMonths(period = 'month') {
 }
 
 export const reportsRoutes = new Hono()
+
+reportsRoutes.get('/margins',requireRole('admin','manager'),async c => {
+  const tenant = c.get('tenantId')
+  if (!tenant) return fail(c,403,'Tenant scope required')
+  const range = z.object({from:z.iso.date(),to:z.iso.date()}).safeParse(c.req.query())
+  if (!range.success || range.data.from > range.data.to) return fail(c,400,'Geçersiz tarih aralığı.')
+  // Pair sold quantity with the cost captured at dispatch, never today's catalogue cost.
+  const rows = await db.execute(sql`
+    with sold as (
+      select i.id, l.product_id, min(l.product) as name,
+        sum(l.quantity) as qty, sum(l.quantity*l.unit_price) as revenue
+      from invoices i join invoice_lines l on i.id=l.invoice_id
+      where i.tenant_id=${tenant} and i.status in ('sent','paid','overdue')
+        and i.issue_date between ${range.data.from}::date and ${range.data.to}::date
+      group by i.id,l.product_id,case when l.product_id is null then l.product end
+    ), costs as (
+      select related_doc_id,product_id,sum(qty) as qty,
+        case when bool_and(unit_cost is not null) then sum(qty*unit_cost) end as cost
+      from stock_movements where tenant_id=${tenant} and related_doc_type='invoice' and type='out'
+      group by related_doc_id,product_id
+    )
+    select s.product_id as id,min(s.name) as name,sum(s.qty)::text as quantity,
+      round(sum(s.revenue)*100)::text as revenue,
+      case when bool_and(c.cost is not null and c.qty=s.qty)
+        then round(sum(c.cost)*100)::text end as cost
+    from sold s left join costs c on c.related_doc_id=s.id and c.product_id=s.product_id
+    group by s.product_id,case when s.product_id is null then s.name end
+    order by sum(s.revenue) desc
+  `)
+  return ok(c,rows)
+})
 
 reportsRoutes.get('/sales-ledger', requireRole('admin', 'manager'), async c => {
   const tenant = c.get('tenantId')

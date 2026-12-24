@@ -1,5 +1,9 @@
 import {
   boolean,
+  check,
+  foreignKey,
+  primaryKey,
+  unique,
   date,
   index,
   integer,
@@ -12,6 +16,8 @@ import {
   uuid,
   varchar,
 } from 'drizzle-orm/pg-core'
+import { sql } from 'drizzle-orm'
+import type { EntryLine } from '../../lib/journal'
 
 export const tenants = pgTable('tenants', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -405,3 +411,79 @@ export const transactions = pgTable(
     byDate: index('trx_date_idx').on(table.date),
   }),
 )
+
+export const journalEntries = pgTable('journal_entries',{
+  id:uuid('id').defaultRandom().primaryKey(),
+  tenantId:uuid('tenant_id').notNull().references(() => tenants.id),
+  number:integer('number').notNull(),
+  date:date('date').notNull(),
+  reference:varchar('reference',{length:80}).notNull(),
+  note:varchar('note',{length:500}).notNull(),
+  lines:jsonb('lines').$type<EntryLine[]>().notNull(),
+  reversalOf:uuid('reversal_of'),
+  author:uuid('author').notNull(),
+  createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+}, t => [
+  unique().on(t.tenantId,t.number), unique().on(t.tenantId,t.reference),
+  unique().on(t.tenantId,t.reversalOf), unique().on(t.tenantId,t.id),
+  foreignKey({name:'journal_tenant_reversal_fk',columns:[t.tenantId,t.reversalOf],foreignColumns:[t.tenantId,t.id]}),
+  check('journal_number_positive',sql`${t.number} > 0`),
+  check('journal_line_count',sql`jsonb_typeof(${t.lines}) = 'array' AND jsonb_array_length(${t.lines}) BETWEEN 2 AND 100`),
+])
+
+export const journalClosings = pgTable('journal_closings',{
+  id:uuid('id').defaultRandom().primaryKey(),
+  tenantId:uuid('tenant_id').notNull().references(() => tenants.id),
+  through:date('through').notNull(),
+  author:uuid('author').notNull(),
+  createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+}, t => [unique().on(t.tenantId,t.through)])
+
+export const counterSales = pgTable('counter_sales',{
+  tenantId:uuid('tenant_id').notNull().references(() => tenants.id),
+  requestId:uuid('request_id').notNull(),
+  invoiceId:varchar('invoice_id',{length:30}).notNull().unique().references(() => invoices.id),
+  requestBody:jsonb('request_body').notNull(),
+}, t => [primaryKey({columns:[t.tenantId,t.requestId]})])
+
+export const instruments = pgTable('instruments',{
+  id:uuid('id').defaultRandom().primaryKey(),
+  tenantId:uuid('tenant_id').notNull().references(() => tenants.id),
+  serial:varchar('serial',{length:80}).notNull(),
+  kind:varchar('kind',{length:10}).notNull(),
+  direction:varchar('direction',{length:10}).notNull(),
+  party:varchar('party',{length:255}).notNull(),
+  due:date('due').notNull(),
+  amount:numeric('amount',{precision:15,scale:2}).notNull(),
+  currency:varchar('currency',{length:3}).notNull(),
+  rate:numeric('rate',{precision:15,scale:6}).notNull(),
+  status:varchar('status',{length:16}).notNull().default('open'),
+  author:uuid('author').notNull(),
+  createdAt:timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),
+  closedBy:uuid('closed_by'),
+  closedAt:timestamp('closed_at',{withTimezone:true}),
+  closingRate:numeric('closing_rate',{precision:15,scale:6}),
+}, t => [unique().on(t.tenantId,t.kind,t.direction,t.serial),index('instrument_due_idx').on(t.tenantId,t.due)])
+
+export const employees = pgTable('employees',{
+  id:uuid('id').defaultRandom().primaryKey(),
+  tenantId:uuid('tenant_id').notNull().references(() => tenants.id),
+  code:varchar('code',{length:30}).notNull(),
+  name:varchar('name',{length:150}).notNull(),
+  department:varchar('department',{length:100}).notNull(),
+  joined:date('joined').notNull(),
+  active:boolean('active').notNull().default(true),
+}, t => [unique().on(t.tenantId,t.code),unique().on(t.tenantId,t.id)])
+
+export const employeeLeaves = pgTable('employee_leaves',{
+  id:uuid('id').defaultRandom().primaryKey(),
+  tenantId:uuid('tenant_id').notNull(),
+  employeeId:uuid('employee_id').notNull(),
+  start:date('start_date').notNull(),
+  end:date('end_date').notNull(),
+  author:uuid('author').notNull(),
+  cancelledBy:uuid('cancelled_by'),
+}, t => [
+  foreignKey({columns:[t.tenantId,t.employeeId],foreignColumns:[employees.tenantId,employees.id]}),
+  check('leave_order',sql`${t.start} <= ${t.end}`),
+])

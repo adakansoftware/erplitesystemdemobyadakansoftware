@@ -13,8 +13,10 @@ const tables = [
   'warehouses','leads','companies','contacts','deals','tasks','quotations','quotation_lines',
   'invoices','invoice_lines','purchase_orders','purchase_order_lines','finance_accounts',
   'transactions','stock_movements','audit_logs',
+  'journal_entries','journal_closings','counter_sales','instruments',
+  'employees','employee_leaves',
 ]
-const header = 'adakan-erp-v1'
+const header = 'adakan-erp-v2'
 export async function backup(dir = process.env.BACKUP_DIR ?? './backups') {
   if (!dir) throw new Error('BACKUP_DIR gerekli')
   await mkdir(dir, { recursive: true, mode: 0o700 })
@@ -63,19 +65,24 @@ export async function restore(file: string, target: typeof sql) {
     const reading = pipeline(stream, unzip)
     reading.catch(() => lines.close())
     let index = -2
+    let sections = tables
     try {
       for await (const line of lines) {
-        if (index === -2 && line === header) { index++; continue }
-        if (line.startsWith('@') && index >= -1 && index < tables.length && line === '@' + (tables[index+1] ?? 'end')) {
+        if (index === -2 && (line === header || line === 'adakan-erp-v1')) {
+          if (line === 'adakan-erp-v1') sections = tables.slice(0, tables.indexOf('journal_entries'))
           index++
           continue
         }
-        const table = tables[index]
+        if (line.startsWith('@') && index >= -1 && index < sections.length && line === '@' + (sections[index+1] ?? 'end')) {
+          index++
+          continue
+        }
+        const table = sections[index]
         if (!table || !line.startsWith('{')) throw new Error('Geçersiz yedek')
         await tx`insert into public.${tx(table)} select * from json_populate_record(null::public.${tx(table)}, ${line}::text::json)`
       }
       await reading
-      if (index !== tables.length) throw new Error('Eksik yedek')
+      if (index !== sections.length) throw new Error('Eksik yedek')
     } finally {
       stream.destroy()
       unzip.destroy()

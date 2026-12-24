@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { Hono } from 'hono'
-import { and, eq, inArray, type SQL } from 'drizzle-orm'
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../db/client'
 import { productCategories, products, stockMovements, users, warehouses } from '../db/schema'
 import { cached, invalidate, tenantCacheKey, tenantCachePattern } from '../lib/cache'
-import { movementQuantity, notifyLowStock, price, stockBalance, stockCount } from '../lib/inventory'
+import { movementQuantity, notifyLowStock, positiveQuantity, price, stockBalance, stockCount } from '../lib/inventory'
 import { insertWithGeneratedId, nextSequenceId } from '../lib/ids'
 import { attachProductStocks, getProductStock, resolveDefaultWarehouseId } from '../lib/rules'
 import { created, fail, ok } from '../lib/http'
@@ -31,6 +31,58 @@ const warehouseSchema = z.object({
 })
 
 export const stockRoutes = new Hono()
+
+const part = z.object({ id:z.string().min(1).max(20), qty:positiveQuantity })
+const batchSchema = z.object({
+  batch:z.string().trim().toUpperCase().regex(/^[A-Z0-9_-]{1,26}$/),
+  warehouseId:z.string().min(1).max(20),
+  output:part, inputs:z.array(part).min(1).max(100),
+}).refine(b => new Set([b.output.id,...b.inputs.map(i => i.id)]).size === b.inputs.length+1)
+
+stockRoutes.post('/production',requireRole('admin','manager'),validate(batchSchema),async c => {
+  const tenantId = c.get('tenantId')
+  if (!tenantId) return fail(c,403,'Tenant scope required')
+  const {batch,warehouseId,output,inputs} = c.get('validatedBody') as z.infer<typeof batchSchema>
+  const relatedDocId = 'UR-'+batch
+  const ids = [output.id,...inputs.map(i => i.id)]
+  const result = await db.transaction(async tx => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${tenantId+relatedDocId},0))`)
+    const existing = await tx.select({id:stockMovements.id}).from(stockMovements).where(and(
+      eq(stockMovements.tenantId,tenantId),eq(stockMovements.relatedDocType,'production'),eq(stockMovements.relatedDocId,relatedDocId),
+    )).limit(1)
+    if (existing.length) return 'Bu üretim partisi kayıtlı.'
+    const items = await tx.select().from(products).where(and(
+      eq(products.tenantId,tenantId),eq(products.status,'active'),inArray(products.id,ids),
+    )).orderBy(products.id).for('update')
+    if (items.length !== ids.length) return 'Aktif ürün bulunamadı.'
+    const [warehouse] = await tx.select({id:warehouses.id}).from(warehouses).where(and(
+      eq(warehouses.id,warehouseId),eq(warehouses.tenantId,tenantId),eq(warehouses.active,true),
+    )).for('share')
+    if (!warehouse) return 'Aktif depo bulunamadı.'
+    const base = {tenantId,warehouseId,relatedDocType:'production',relatedDocId,createdBy:c.get('user')?.id}
+    const parts = []
+    let cost = BigInt(0)
+    for (const input of inputs) {
+      const {available} = await stockBalance(tx,tenantId,input.id,warehouseId)
+      const p = items.find(row => row.id === input.id)!
+      if (available < input.qty) return p.name+' için depoda yeterli stok yok.'
+      cost += BigInt(p.costPrice.replace('.','')) * BigInt(Math.round(input.qty*1000))
+      parts.push({...base,productId:input.id,type:'out',qty:String(input.qty),unitCost:p.costPrice,note:'Üretim sarfı'})
+    }
+    const quantity = BigInt(Math.round(output.qty*1000))
+    const cents = (cost+quantity/BigInt(2))/quantity
+    if (cents.toString().length > 15) return 'Birim maliyet sınırı aşıldı.'
+    const digits = cents.toString().padStart(3,'0')
+    const unitCost = digits.slice(0,-2)+'.'+digits.slice(-2)
+    await tx.insert(stockMovements).values([...parts,{
+      ...base,productId:output.id,type:'in',qty:String(output.qty),unitCost,note:'Üretim girişi',
+    }])
+    return {relatedDocId,unitCost}
+  })
+  if (typeof result === 'string') return fail(c,409,result)
+  await Promise.all(['products:list','stock:summary'].map(key => invalidate(tenantCachePattern(key,tenantId))))
+  return created(c,result)
+})
 
 stockRoutes.get('/movements', async (c) => {
   const tenantId = c.get('tenantId')
